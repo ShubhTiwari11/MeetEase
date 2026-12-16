@@ -1,0 +1,41 @@
+# dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# builds
+dist/
+dist-ssr/
+build/
+*.tsbuildinfo
+
+# env & secrets
+.env
+.env.*
+!.env.example
+
+# runtime data
+.data/
+backend/uploads/
+backend/.data/
+coverage/
+playwright-report/
+test-results/
+*.log
+npm-debug.log*
+
+# editor / os
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+
+# caches
+.eslintcache
+.vite/
+
+# Local AI models / binaries (never commit)
+models/
+*.bin
+*.gguf

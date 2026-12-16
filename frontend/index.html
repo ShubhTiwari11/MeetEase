@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="MeetEase turns every meeting into live transcripts, decisions, summaries and action items — with your data kept private."
+    />
+    <meta name="theme-color" content="#F8FAFC" />
+    <title>MeetEase — Meetings that remember</title>
+    <script>
+      // Apply the saved theme before first paint so there is never a flash of
+      // the wrong palette. Default is System (follows the OS preference).
+      (function () {
+        try {
+          var stored = localStorage.getItem('meetease.theme');
+          var theme = stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system';
+          var dark =
+            theme === 'dark' ||
+            (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var root = document.documentElement;
+          root.classList.toggle('dark', dark);
+          root.style.colorScheme = dark ? 'dark' : 'light';
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', dark ? '#10121B' : '#F8FAFC');
+        } catch (error) {
+          /* localStorage can be unavailable; the store applies the theme later. */
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
