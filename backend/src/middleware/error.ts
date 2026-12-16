@@ -65,7 +65,10 @@ export function errorHandler(
   }
 
   if (status >= 500) {
-    logger.error(`Unhandled error on ${req.method} ${req.originalUrl}`, err);
+    logger.error(
+      `Unhandled ${req.method} request (${code})`,
+      env.isProduction ? undefined : err,
+    );
   }
 
   const body: Record<string, unknown> = {

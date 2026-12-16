@@ -5,6 +5,7 @@ import type {
   AuthResponse,
   ChatMessage,
   DashboardData,
+  EmailStatus,
   Folder,
   HealthData,
   InsightsData,
@@ -521,7 +522,7 @@ export const api = {
     );
   },
   invite(id: string, body: { email?: string; userId?: string; permission?: MeetingRole; expiresInDays?: number }) {
-    return request<{ invitation: Invitation; inviteUrl: string; emailSent: boolean; expiresAt: string }>(
+    return request<{ invitation: Invitation; inviteUrl: string; emailSent: boolean; emailStatus: EmailStatus; expiresAt: string }>(
       `/meetings/${id}/invitations`,
       { method: 'POST', body: JSON.stringify({ ...body, permission: body.permission === 'owner' ? 'editor' : body.permission }) },
     );
@@ -532,6 +533,7 @@ export const api = {
       shareUrl: string;
       summaryUrl: string;
       emailSent: boolean;
+      emailStatus: EmailStatus;
       expiresAt: string;
       message?: string;
     }>(`/meetings/${id}/share-summary`, {

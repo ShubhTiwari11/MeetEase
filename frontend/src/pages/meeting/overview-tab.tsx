@@ -475,21 +475,24 @@ export function OverviewTab({
       </div>
 
       <div className="space-y-4">
-        {meeting.recording?.storageKey && (
+        {(meeting.recording?.storageKey || meeting.recording?.error) && (
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <Headphones className="h-4 w-4 text-accent" /> Recording
               </CardTitle>
               <p className="text-[11px] text-muted-foreground">
-                {meeting.recording.channels?.join(', ') || 'audio'} ·{' '}
-                {meeting.recording.sizeBytes
-                  ? `${(meeting.recording.sizeBytes / 1024 / 1024).toFixed(1)} MB`
-                  : 'stored'}
+                {meeting.recording.storageKey
+                  ? `${meeting.recording.channels?.join(', ') || 'audio'} · ${
+                    meeting.recording.sizeBytes ? `${(meeting.recording.sizeBytes / 1024 / 1024).toFixed(1)} MB` : 'stored'
+                  }`
+                  : 'Audio file unavailable'}
               </p>
             </CardHeader>
             <CardContent>
-              <RecordingPlayer meetingId={meeting._id} title={meeting.title} />
+              {meeting.recording.storageKey
+                ? <RecordingPlayer meetingId={meeting._id} title={meeting.title} />
+                : <p className="text-xs text-muted-foreground">{meeting.recording.error}</p>}
             </CardContent>
           </Card>
         )}

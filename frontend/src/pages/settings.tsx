@@ -295,7 +295,7 @@ function PreferencesTab() {
     {
       key: 'emailNotifications' as const,
       title: 'Email notifications',
-      description: 'Send notification emails when SMTP is configured. In-app notifications are always available.',
+      description: 'Send notification emails when an email provider is configured. In-app notifications are always available.',
       icon: <Mail className="h-4 w-4" />,
     },
     {
@@ -618,7 +618,7 @@ function WorkspaceTab() {
             <ConfigRow
               icon={<Mail className="h-3.5 w-3.5" />}
               label="Email delivery"
-              value={features?.email.configured ? 'SMTP configured' : 'Not configured'}
+              value={features?.email.configured ? (features.email.provider === 'brevo' ? 'Brevo configured' : 'SMTP configured') : 'Not configured'}
               configured={Boolean(features?.email.configured)}
               hint={features?.email.configured ? undefined : 'Invitation and summary emails will not be sent.'}
             />
@@ -627,6 +627,7 @@ function WorkspaceTab() {
               label="Storage"
               value={`${features?.storage.driver || 'local'} · ${features?.storage.retentionDays || 0} day retention`}
               configured
+              hint={features?.storage.ephemeral ? 'Audio files can disappear when the service restarts. Transcripts and summaries are stored in MongoDB.' : undefined}
             />
             <ConfigRow
               icon={<Sparkles className="h-4 w-4" />}
@@ -703,15 +704,7 @@ function WorkspaceTab() {
           tone="warning"
           icon={<AudioLines className="h-4 w-4" />}
           title="Server transcription not configured"
-          description={
-            <>
-              Add <code className="rounded bg-muted px-1">OPENAI_API_KEY</code> to{' '}
-              <code className="rounded bg-muted px-1">backend/.env</code>, or install a local model at{' '}
-              <code className="rounded bg-muted px-1">models/ggml-base.en.bin</code> with the{' '}
-              <code className="rounded bg-muted px-1">whisper-cli</code> binary. Until then, recording is disabled
-              — MeetEase never silently falls back to browser speech recognition.
-            </>
-          }
+          description={features?.speech.limitation || 'Check the server speech-to-text settings.'}
         />
       )}
 
@@ -719,7 +712,7 @@ function WorkspaceTab() {
         tone="info"
         icon={<ShieldCheck className="h-4 w-4" />}
         title="Configuration is read from the backend environment"
-        description="This page reflects the running server's actual configuration. It cannot change secrets from the browser; update the backend .env and restart."
+        description="This page reflects the running server's configuration. Update the server environment to change providers or credentials."
       />
     </div>
   );

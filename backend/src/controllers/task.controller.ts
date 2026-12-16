@@ -338,7 +338,7 @@ export const suggestDuplicates = asyncHandler(
     const q = String(req.query.q || '').trim();
     if (q.length < 3) return ok(res, { duplicates: [] });
     const suggestions = await findDuplicateTaskSuggestions(req.user!.id, q);
-    await Meeting.find({ _id: { $in: suggestions.map((s) => s.meetingId).filter(Boolean) } })
+    await Meeting.find({ _id: { $in: suggestions.map((s) => s.meetingId).filter((id) => id != null) } })
       .select('title')
       .lean();
     return ok(res, { duplicates: suggestions });

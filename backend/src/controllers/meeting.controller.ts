@@ -501,6 +501,7 @@ export const shareSummary = asyncHandler(async (req: AuthenticatedRequest, res: 
     // Kept for older clients. Both point at the public, summary-only page.
     summaryUrl: result.shareUrl,
     emailSent: result.emailSent,
+    emailStatus: result.emailStatus,
     expiresAt: result.expiresAt,
     message: 'Summary-only share link created. It never exposes the transcript or recording.',
   });

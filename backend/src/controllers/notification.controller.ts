@@ -35,7 +35,7 @@ export const markRead = asyncHandler(async (req: AuthenticatedRequest, res: Resp
   const notification = await Notification.findOneAndUpdate(
     { _id: req.params.id, userId: req.user!.id },
     { readAt: new Date() },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!notification) throw notFound('Notification not found');
   return ok(res, { notification });

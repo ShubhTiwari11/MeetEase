@@ -11,6 +11,7 @@ const reset = '\x1b[0m';
 
 const shouldLog = (level: Level) => {
   if (process.env.NODE_ENV === 'test' && level !== 'error') return false;
+  if (process.env.NODE_ENV === 'production' && level === 'debug') return false;
   if (process.env.LOG_LEVEL === 'silent') return false;
   return true;
 };
@@ -19,7 +20,8 @@ function write(level: Level, message: string, meta?: unknown) {
   if (!shouldLog(level)) return;
   const time = new Date().toISOString();
   const line = `${colors[level]}${level.toUpperCase().padEnd(5)}${reset} ${time} ${message}`;
-  if (meta !== undefined) {
+  // Library error objects can carry authorization headers or connection data.
+  if (meta !== undefined && process.env.NODE_ENV !== 'production') {
     console[level === 'debug' ? 'log' : level](line, meta);
   } else {
     console[level === 'debug' ? 'log' : level](line);

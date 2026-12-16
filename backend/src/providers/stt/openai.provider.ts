@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { env } from '../../config/env';
 import { logger } from '../../utils/logger';
 import {
@@ -9,17 +10,28 @@ import {
   StreamingSTTSession,
 } from './types';
 import { pcm16ToWav, wavDurationMs } from './wav';
+import { hasAudibleSignal } from './whisper.provider';
 
-interface OpenAISegment {
+interface ApiSegment {
   start?: number;
   end?: number;
   text?: string;
 }
 
-interface OpenAIResponse {
+interface TranscriptionResponse {
   text?: string;
   language?: string;
-  segments?: OpenAISegment[];
+  segments?: ApiSegment[];
+}
+
+type CloudProvider = 'openai' | 'groq';
+const groqEndpoint = 'https://api.groq.com/openai/v1';
+let groqRetryAt = 0;
+
+class RateLimitError extends Error {
+  constructor(provider: string, readonly retryMs: number) {
+    super(`${provider} transcription is rate limited. Some audio may be missing from the transcript.`);
+  }
 }
 
 /** Common Whisper silence/music artifacts that must never become transcript. */
@@ -44,10 +56,10 @@ const HALLUCINATIONS = new Set([
 function isHallucination(text: string): boolean {
   if (/^\[[^\]]+\]$/.test(text)) return true;
   if (/^\((?:music|silence|inaudible|blank audio)\)$/i.test(text)) return true;
-  const normalized = text.toLowerCase().replace(/[^a-z0-9' ]/g, '').trim();
+  const normalized = text.toLowerCase().replace(/[^\p{L}\p{N}' ]/gu, '').trim();
   if (!normalized) return true;
   if (HALLUCINATIONS.has(normalized)) return true;
-  if (normalized.length <= 3 && !/[.!?]/.test(text)) return true;
+  if (/^[a-z0-9']{1,3}$/.test(normalized) && !/[.!?]/.test(text)) return true;
   return false;
 }
 
@@ -84,10 +96,13 @@ function buildMultipart(
 async function transcribeChunk(
   pcm: Buffer,
   sampleRate: number,
-  options: { model: string; language?: string; prompt?: string; signal: AbortSignal },
-): Promise<OpenAIResponse> {
-  const apiKey = env.OPENAI_API_KEY;
-  if (!apiKey) throw new STTConfigurationError('OPENAI_API_KEY is not configured.');
+  options: { provider: CloudProvider; model: string; language?: string; signal: AbortSignal },
+): Promise<TranscriptionResponse> {
+  const groq = options.provider === 'groq';
+  const label = groq ? 'Groq' : 'OpenAI';
+  const keyName = groq ? 'GROQ_API_KEY' : 'OPENAI_API_KEY';
+  const apiKey = groq ? env.GROQ_API_KEY : env.OPENAI_API_KEY;
+  if (!apiKey) throw new STTConfigurationError(`${keyName} is not configured.`);
 
   // The browser sends 16 kHz mono PCM, so the server can build a WAV without
   // bundling ffmpeg or any native audio dependency.
@@ -104,7 +119,7 @@ async function transcribeChunk(
   if (options.language) fields.language = options.language;
   // Optional glossary supplied through STT_PROMPT. Whisper uses this only as a
   // spelling/style hint; it never becomes transcript text.
-  if (options.prompt) fields.prompt = options.prompt.slice(0, 600);
+  if (env.STT_PROMPT) fields.prompt = env.STT_PROMPT.slice(0, groq ? 300 : 600);
 
   const { body, boundary } = buildMultipart(fields, {
     field: 'file',
@@ -113,9 +128,10 @@ async function transcribeChunk(
     data: wav,
   });
 
-  const base = env.OPENAI_BASE_URL.replace(/\/+$/, '');
+  const base = groq ? groqEndpoint : env.OPENAI_BASE_URL.replace(/\/+$/, '');
   const response = await fetch(`${base}/audio/transcriptions`, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': `multipart/form-data; boundary=${boundary}`,
@@ -126,33 +142,36 @@ async function transcribeChunk(
   });
 
   if (!response.ok) {
-    const raw = await response.text().catch(() => '');
-    let detail = raw.slice(0, 400);
-    try {
-      const parsed = JSON.parse(raw);
-      detail = parsed?.error?.message || detail;
-    } catch {
-      // keep the raw text
-    }
+    await response.body?.cancel().catch(() => undefined);
     if (response.status === 401 || response.status === 403) {
       throw new STTConfigurationError(
-        'OpenAI transcription rejected the configured OPENAI_API_KEY. Check the key in backend/.env.',
+        `${label} transcription rejected the configured ${keyName}. Check the server environment.`,
       );
     }
     if (response.status === 429) {
-      throw new Error('OpenAI transcription is rate limited (429). Retrying in a moment.');
+      const retryAfter = response.headers.get('retry-after');
+      const seconds = retryAfter && /^\d+(?:\.\d+)?$/.test(retryAfter) ? Number(retryAfter) : NaN;
+      const date = retryAfter ? Date.parse(retryAfter) : NaN;
+      const retryMs = Number.isFinite(seconds) ? seconds * 1000
+        : Number.isFinite(date) ? date - Date.now() : groq ? 6000 : 1000;
+      const waitMs = Math.max(250, retryMs);
+      if (groq) groqRetryAt = Math.max(groqRetryAt, Date.now() + waitMs);
+      throw new RateLimitError(label, waitMs);
     }
     if (response.status === 413) {
-      throw new Error('OpenAI transcription rejected the audio chunk as too large.');
+      throw new Error(`${label} transcription rejected the audio chunk as too large.`);
     }
-    throw new Error(`OpenAI transcription failed (${response.status}): ${detail || 'no detail'}`);
+    throw new Error(`${label} transcription failed (HTTP ${response.status}).`);
   }
 
-  return (await response.json()) as OpenAIResponse;
+  const result = (await response.json()) as TranscriptionResponse | null;
+  if (!result || (typeof result.text !== 'string' && !Array.isArray(result.segments))) {
+    throw new Error(`${label} returned an invalid transcription response.`);
+  }
+  return result;
 }
 
 export class OpenAISession implements StreamingSTTSession {
-  provider = 'openai';
   supportsDiarization = false;
 
   private handlers: STTHandlers;
@@ -162,7 +181,8 @@ export class OpenAISession implements StreamingSTTSession {
   private model: string;
   private closed = false;
   private finished = false;
-  private queue: Promise<void> = Promise.resolve();
+  private drain: Promise<void> | null = null;
+  private finishPromise: Promise<void> | null = null;
   private buffers: Buffer[] = [];
   private bufferedBytes = 0;
   private processedMs = 0;
@@ -170,43 +190,60 @@ export class OpenAISession implements StreamingSTTSession {
   private chunkMs: number;
   private readonly minChunkMs = 2000;
   private readonly maxBufferedMs: number;
+  private readonly timeoutMs: number;
+  private readonly label: string;
+  private reportedError: string | undefined;
 
   constructor(
     handlers: STTHandlers,
     options: { source: string; language?: string; sampleRate?: number },
+    readonly provider: CloudProvider = 'openai',
   ) {
     this.handlers = handlers;
     this.source = options.source;
     this.sampleRate = options.sampleRate && options.sampleRate > 0 ? options.sampleRate : 16000;
-    this.model = env.OPENAI_TRANSCRIPTION_MODEL || 'whisper-1';
-    this.language = env.OPENAI_STT_LANGUAGE || options.language || undefined;
-    this.chunkMs = Math.max(this.minChunkMs, env.OPENAI_STT_CHUNK_SECONDS * 1000);
-    this.maxBufferedMs = Math.max(30_000, env.OPENAI_STT_MAX_BUFFER_SECONDS * 1000);
+    const groq = provider === 'groq';
+    this.label = groq ? 'Groq' : 'OpenAI';
+    this.model = groq ? env.GROQ_TRANSCRIPTION_MODEL : env.OPENAI_TRANSCRIPTION_MODEL;
+    this.language = (groq ? env.GROQ_STT_LANGUAGE : env.OPENAI_STT_LANGUAGE) || options.language;
+    this.chunkMs = Math.max(this.minChunkMs, (groq ? env.GROQ_STT_CHUNK_SECONDS : env.OPENAI_STT_CHUNK_SECONDS) * 1000);
+    this.maxBufferedMs = groq ? this.chunkMs * 2 : Math.max(30_000, env.OPENAI_STT_MAX_BUFFER_SECONDS * 1000);
+    this.timeoutMs = groq ? env.GROQ_TIMEOUT_MS : env.OPENAI_TIMEOUT_MS;
   }
 
   sendAudio(buffer: Buffer): void {
     if (this.closed || this.finished) return;
-    if (!buffer.length) return;
+    if (!buffer.length || buffer.length % 2 !== 0) return;
     this.buffers.push(Buffer.from(buffer));
     this.bufferedBytes += buffer.length;
 
     const bufferedMs = wavDurationMs(this.bufferedBytes, this.sampleRate, 1);
-    if (bufferedMs >= this.maxBufferedMs) {
-      this.trimToLastMs(Math.floor(this.maxBufferedMs * 0.5));
-      this.handlers.onError(
+    if (bufferedMs > this.maxBufferedMs) {
+      const keepMs = this.maxBufferedMs / 2;
+      this.takeBytes(this.bufferedBytes - 2 * Math.floor(keepMs * this.sampleRate / 1000));
+      this.reportError(
         new Error('Transcription buffer filled up; the oldest unprocessed audio was dropped.'),
       );
     }
 
-    if (bufferedMs >= this.chunkMs) void this.enqueue(false);
+    if (bufferedMs >= this.chunkMs) void this.startDrain();
   }
 
-  async finish(): Promise<void> {
-    if (this.finished) return;
+  finish(): Promise<void> {
+    if (this.finishPromise) return this.finishPromise;
+    if (this.closed) return Promise.resolve();
     this.finished = true;
-    await this.enqueue(true);
-    await this.queue.catch(() => undefined);
-    this.cleanup();
+    const deadline = this.provider === 'groq' ? setTimeout(() => {
+      this.reportError(new Error('Groq took too long to finish. Remaining audio was not transcribed.'));
+      this.close();
+    }, 20_000) : undefined;
+    this.finishPromise = Promise.resolve(this.drain).then(() => this.startDrain()).finally(() => {
+      clearTimeout(deadline);
+      this.buffers = [];
+      this.bufferedBytes = 0;
+      this.handlers.onClosed?.();
+    });
+    return this.finishPromise;
   }
 
   close(): void {
@@ -218,100 +255,79 @@ export class OpenAISession implements StreamingSTTSession {
     this.bufferedBytes = 0;
   }
 
-  private trimToLastMs(keepMs: number): void {
-    const keepBytes = Math.max(0, Math.floor((keepMs / 1000) * this.sampleRate * 2));
-    if (this.bufferedBytes <= keepBytes) return;
-    let remaining = this.bufferedBytes - keepBytes;
+  private takeBytes(bytes: number, output?: Buffer): void {
+    let remaining = bytes;
     while (remaining > 0 && this.buffers.length) {
       const first = this.buffers[0];
-      if (first.length <= remaining) {
-        this.buffers.shift();
-        this.bufferedBytes -= first.length;
-        remaining -= first.length;
-      } else {
-        this.buffers[0] = first.subarray(remaining);
-        this.bufferedBytes -= remaining;
-        remaining = 0;
-      }
+      const consumed = Math.min(first.length, remaining);
+      if (output) first.copy(output, bytes - remaining, 0, consumed);
+      if (first.length === consumed) this.buffers.shift();
+      else this.buffers[0] = first.subarray(consumed);
+      remaining -= consumed;
     }
+    this.bufferedBytes -= bytes;
+    this.processedMs += (bytes / (this.sampleRate * 2)) * 1000;
   }
 
-  private enqueue(flush: boolean): Promise<void> {
-    this.queue = this.queue
-      .then(() => this.processBuffered(flush))
-      .catch((err) => {
-        const error = err instanceof Error ? err : new Error('OpenAI transcription failed');
-        logger.warn('openai transcription chunk failed', { error: error.message, source: this.source });
-        if (!this.closed) this.handlers.onError(error);
-      });
-    return this.queue;
+  private startDrain(): Promise<void> {
+    this.drain ??= Promise.resolve()
+      .then(() => this.processBuffered())
+      .finally(() => { this.drain = null; });
+    return this.drain;
   }
 
-  private takeBuffered(flush: boolean): { pcm: Buffer; durationMs: number } | null {
-    const bufferedMs = wavDurationMs(this.bufferedBytes, this.sampleRate, 1);
-    const minMs = flush ? 500 : this.minChunkMs;
-    if (bufferedMs < minMs) return null;
-    if (!flush && bufferedMs < this.chunkMs) return null;
-
-    // Send at most one chunk's worth per request so timestamps stay accurate
-    // and requests stay small. On flush, send whatever remains.
-    const takeMs = flush ? bufferedMs : this.chunkMs;
-    const takeBytes = Math.min(
-      this.bufferedBytes,
-      Math.round((takeMs / 1000) * this.sampleRate * 2),
-    );
-    const pcm = Buffer.concat(this.buffers, this.bufferedBytes).subarray(0, takeBytes);
-    // Keep any remainder buffered (concat returns a copy, so this is safe).
-    let consumed = takeBytes;
-    const remainingBuffers: Buffer[] = [];
-    for (const buffer of this.buffers) {
-      if (consumed <= 0) {
-        remainingBuffers.push(buffer);
-      } else if (buffer.length <= consumed) {
-        consumed -= buffer.length;
-      } else {
-        remainingBuffers.push(buffer.subarray(consumed));
-        consumed = 0;
-      }
-    }
-    this.buffers = remainingBuffers;
-    this.bufferedBytes = Math.max(0, this.bufferedBytes - takeBytes);
-    return { pcm: Buffer.from(pcm), durationMs: wavDurationMs(takeBytes, this.sampleRate, 1) };
+  private reportError(error: Error): void {
+    if (this.closed || this.reportedError === error.message) return;
+    this.reportedError = error.message;
+    logger.warn(`${this.label} transcription: ${error.message}`);
+    this.handlers.onError(error);
   }
 
-  private async processBuffered(flush: boolean): Promise<void> {
-    if (this.closed) return;
-
-    while (!this.closed) {
-      const chunk = this.takeBuffered(flush);
-      if (!chunk) return;
+  private async processBuffered(): Promise<void> {
+    const maxBytes = 2 * Math.floor(this.chunkMs * this.sampleRate / 1000);
+    while (!this.closed && this.bufferedBytes >= (this.finished ? this.sampleRate : maxBytes)) {
+      const bytes = Math.min(this.bufferedBytes, maxBytes);
+      const offsetMs = this.processedMs;
+      const pcm = Buffer.allocUnsafe(bytes);
+      this.takeBytes(bytes, pcm);
+      const groq = this.provider === 'groq';
+      if (groq && !hasAudibleSignal(pcm, this.sampleRate)) continue;
 
       const controller = new AbortController();
       this.inFlight = controller;
-      const timeout = setTimeout(() => controller.abort(), env.OPENAI_TIMEOUT_MS);
+      const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+      const request = () => transcribeChunk(pcm, this.sampleRate, {
+        provider: this.provider, model: this.model, language: this.language, signal: controller.signal,
+      });
       try {
-        const result = await transcribeChunk(chunk.pcm, this.sampleRate, {
-          model: this.model,
-          language: this.language,
-          prompt: env.STT_PROMPT,
-          signal: controller.signal,
+        if (groq && groqRetryAt > Date.now()) throw new RateLimitError(this.label, groqRetryAt - Date.now());
+        const result = await request().catch(async (error: unknown) => {
+          // Retry a short transient rate limit once, within the chunk timeout.
+          if (!(error instanceof RateLimitError) || error.retryMs > 3000) throw error;
+          await delay(error.retryMs, undefined, { signal: controller.signal });
+          if (groq && groqRetryAt > Date.now()) throw error;
+          return request();
         });
         if (this.closed) return;
-        this.emitSegments(result, chunk.durationMs);
+        this.emitSegments(result, wavDurationMs(bytes, this.sampleRate, 1), offsetMs);
+        if (this.reportedError) {
+          this.reportedError = undefined;
+          this.handlers.onRecovered?.();
+        }
+      } catch (error) {
+        this.reportError(controller.signal.aborted
+          ? new Error(`${this.label} transcription timed out. An audio chunk was not transcribed.`)
+          : error instanceof RateLimitError || error instanceof STTConfigurationError
+            ? error
+            : new Error(`${this.label} could not transcribe an audio chunk. Recording can continue.`));
       } finally {
         clearTimeout(timeout);
         this.inFlight = null;
       }
-
-      this.processedMs += chunk.durationMs;
-      const remainingMs = wavDurationMs(this.bufferedBytes, this.sampleRate, 1);
-      if (!flush && remainingMs < this.chunkMs) return;
-      if (flush && remainingMs < 500) return;
-      flush = false;
     }
   }
 
-  private emitSegments(result: OpenAIResponse, chunkDurationMs: number): void {
+  private emitSegments(result: TranscriptionResponse, chunkDurationMs: number, offsetMs: number): void {
     const speakerId = this.source === 'system' ? 'system' : 'mic';
     const segments = Array.isArray(result.segments) ? result.segments : [];
 
@@ -327,8 +343,8 @@ export class OpenAISession implements StreamingSTTSession {
         this.handlers.onFinal({
           text,
           speakerId,
-          startTime: (this.processedMs + startMs) / 1000,
-          endTime: (this.processedMs + endMs) / 1000,
+          startTime: (offsetMs + startMs) / 1000,
+          endTime: (offsetMs + endMs) / 1000,
           confidence: null,
         } satisfies STTSegment);
       }
@@ -342,25 +358,20 @@ export class OpenAISession implements StreamingSTTSession {
     this.handlers.onFinal({
       text,
       speakerId,
-      startTime: this.processedMs / 1000,
-      endTime: (this.processedMs + chunkDurationMs) / 1000,
+      startTime: offsetMs / 1000,
+      endTime: (offsetMs + chunkDurationMs) / 1000,
       confidence: null,
     } satisfies STTSegment);
   }
 
-  private cleanup(): void {
-    this.buffers = [];
-    this.bufferedBytes = 0;
-    this.handlers.onClosed?.();
-  }
 }
 
 export class OpenAIProvider implements StreamingSTTProvider {
-  id = 'openai';
+  constructor(readonly id: CloudProvider = 'openai') {}
   supportsDiarization = false;
 
   get isConfigured(): boolean {
-    return env.openaiSttConfigured;
+    return this.id === 'groq' ? env.groqSttConfigured : env.openaiSttConfigured;
   }
 
   createSession(
@@ -369,11 +380,12 @@ export class OpenAIProvider implements StreamingSTTProvider {
   ): StreamingSTTSession {
     if (!this.isConfigured) {
       throw new STTConfigurationError(
-        'OpenAI transcription is not configured. Set OPENAI_API_KEY in backend/.env.',
+        `Transcription is not configured. Set ${this.id === 'groq' ? 'GROQ_API_KEY' : 'OPENAI_API_KEY'} in the server environment.`,
       );
     }
-    return new OpenAISession(handlers, options);
+    return new OpenAISession(handlers, options, this.id);
   }
 }
 
 export const openaiProvider = new OpenAIProvider();
+export const groqProvider = new OpenAIProvider('groq');

@@ -5,6 +5,8 @@ import { created, ok } from '../utils/respond';
 import { clearRefreshCookie, REFRESH_COOKIE, setRefreshCookie } from '../utils/cookies';
 import * as authService from '../services/auth.service';
 import { verifyAccessToken } from '../utils/tokens';
+import { env } from '../config/env';
+import { HttpError } from '../utils/httpError';
 
 const meta = (req: AuthenticatedRequest) => ({
   userAgent: req.headers['user-agent'],
@@ -66,9 +68,12 @@ export const changePassword = asyncHandler(async (req: AuthenticatedRequest, res
 });
 
 export const forgotPassword = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  if (env.isProduction && !env.emailConfigured) {
+    throw new HttpError(503, 'Password reset email is not configured. Contact the app administrator.', 'EMAIL_NOT_CONFIGURED');
+  }
   const result = await authService.forgotPassword(req.body.email);
   return ok(res, {
-    message: 'If an account exists for that email, a reset link has been sent.',
+    message: 'If an account exists for that email, check your inbox for a reset link.',
     ...(result.devResetToken ? { devResetToken: result.devResetToken, resetUrl: result.resetUrl } : {}),
   });
 });

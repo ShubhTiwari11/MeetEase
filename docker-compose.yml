@@ -19,6 +19,7 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
+      SERVE_FRONTEND: 'false'
       PORT: '4000'
       MONGODB_URI: mongodb://mongo:27017/meetease
       MONGODB_DB_NAME: meetease

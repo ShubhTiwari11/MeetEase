@@ -1,10 +1,24 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import { z } from 'zod';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+if (process.env.NODE_ENV !== 'production' && process.env.RENDER !== 'true') dotenv.config();
 const isProduction = process.env.NODE_ENV === 'production';
+const isRender = process.env.RENDER === 'true';
+
+function httpOrigin(value: string): string | undefined {
+  try {
+    const url = new URL(value.trim());
+    if (
+      ['https:', 'http:'].includes(url.protocol) &&
+      !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash
+    ) return url.origin;
+  } catch {
+    // Configuration errors report the variable name, never its value.
+  }
+}
 
 const bool = (def: boolean) =>
   z
@@ -14,18 +28,19 @@ const bool = (def: boolean) =>
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: z.coerce.number().int().positive().default(4000),
-  FRONTEND_URL: z.string().default('http://localhost:5173'),
+  PORT: z.coerce.number().int().positive().max(65535).default(4000),
+  FRONTEND_URL: z.string().trim().default(process.env.RENDER_EXTERNAL_URL || 'http://localhost:5173'),
   CORS_ORIGINS: z.string().optional(),
-  MONGODB_URI: z.string().optional(),
-  MONGODB_DB_NAME: z.string().default('meetease'),
+  SERVE_FRONTEND: bool(isProduction),
+  MONGODB_URI: z.string().trim().optional(),
+  MONGODB_DB_NAME: z.string().trim().min(1).optional(),
 
   ACCESS_TOKEN_SECRET: z.string().optional(),
   REFRESH_TOKEN_SECRET: z.string().optional(),
   ACCESS_TOKEN_TTL: z.string().default('20m'),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
   ENABLE_DEV_TOKENS: bool(!isProduction),
-  TRUST_PROXY: bool(false),
+  TRUST_PROXY: bool(isRender),
   COOKIE_SECURE: z
     .string()
     .optional()
@@ -38,8 +53,15 @@ const schema = z.object({
 
   // Speech-to-text. Server-side only — there is deliberately no browser
   // SpeechRecognition fallback in this app.
-  STT_PROVIDER: z.enum(['openai', 'whisper', 'deepgram', 'mock']).default('openai'),
+  STT_PROVIDER: z.enum(['openai', 'groq', 'whisper', 'deepgram', 'mock']).default(isRender ? 'groq' : 'openai'),
   ALLOW_MOCK_TRANSCRIPTION: bool(true),
+
+  // Groq uses the same timestamped WAV API format as OpenAI Whisper.
+  GROQ_API_KEY: z.string().trim().optional(),
+  GROQ_TRANSCRIPTION_MODEL: z.enum(['whisper-large-v3-turbo', 'whisper-large-v3']).default('whisper-large-v3-turbo'),
+  GROQ_TIMEOUT_MS: z.coerce.number().int().min(1000).max(20_000).default(10_000),
+  GROQ_STT_CHUNK_SECONDS: z.coerce.number().min(15).max(30).default(15),
+  GROQ_STT_LANGUAGE: z.string().trim().optional(),
 
   // OpenAI transcription (primary server-side STT; key stays server-side only)
   OPENAI_API_KEY: z.string().optional(),
@@ -100,6 +122,10 @@ const schema = z.object({
   OLLAMA_MODEL: z.string().default('llama3.2:3b'),
 
   // Email (optional)
+  EMAIL_PROVIDER: z.enum(['smtp', 'brevo']).default(isRender ? 'brevo' : 'smtp'),
+  BREVO_API_KEY: z.string().trim().optional(),
+  BREVO_SENDER_EMAIL: z.string().trim().pipe(z.union([z.literal(''), z.string().email()])).optional(),
+  BREVO_SENDER_NAME: z.string().trim().max(70).default('MeetEase'),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(587),
   SMTP_USER: z.string().optional(),
@@ -119,14 +145,36 @@ if (!parsed.success) {
 
 const raw = parsed.data;
 const isTestRun = raw.NODE_ENV === 'test';
+const frontendOrigin = httpOrigin(raw.FRONTEND_URL);
+const extraOrigins = (raw.CORS_ORIGINS || '').split(',').map((value) => value.trim()).filter(Boolean);
+const allowedOrigins = extraOrigins.map(httpOrigin);
+if (!frontendOrigin || allowedOrigins.some((origin) => !origin)) {
+  console.error('❌ FRONTEND_URL and CORS_ORIGINS must contain HTTP(S) origins without credentials, paths, or queries.');
+  process.exit(1);
+}
 
+const localCompose = !isRender && !raw.SERVE_FRONTEND && frontendOrigin.startsWith('http://') &&
+  ['localhost', '127.0.0.1', '[::1]'].includes(new URL(frontendOrigin).hostname);
+if (isRender && !isProduction) {
+  console.error('❌ Set NODE_ENV=production on Render.');
+  process.exit(1);
+}
 if (isProduction) {
-  if (!raw.ACCESS_TOKEN_SECRET || !raw.REFRESH_TOKEN_SECRET) {
-    console.error('❌ ACCESS_TOKEN_SECRET and REFRESH_TOKEN_SECRET are required in production.');
+  if (
+    (raw.ACCESS_TOKEN_SECRET?.trim().length ?? 0) < 32 ||
+    (raw.REFRESH_TOKEN_SECRET?.trim().length ?? 0) < 32 ||
+    raw.ACCESS_TOKEN_SECRET === raw.REFRESH_TOKEN_SECRET
+  ) {
+    console.error('❌ Set distinct ACCESS_TOKEN_SECRET and REFRESH_TOKEN_SECRET values of at least 32 characters in production.');
     process.exit(1);
   }
-  if (!raw.MONGODB_URI) {
-    console.error('❌ MONGODB_URI is required in production.');
+  if (!raw.MONGODB_URI || !/^mongodb(?:\+srv)?:\/\/[^/]/.test(raw.MONGODB_URI)) {
+    console.error('❌ A configured MONGODB_URI (mongodb:// or mongodb+srv://) is required in production.');
+    process.exit(1);
+  }
+  if (!localCompose && (!frontendOrigin.startsWith('https://') ||
+    allowedOrigins.some((origin) => !origin?.startsWith('https://')))) {
+    console.error('❌ FRONTEND_URL and CORS_ORIGINS must use HTTPS in production.');
     process.exit(1);
   }
 }
@@ -292,6 +340,9 @@ const whisperVadConfigured = Boolean(
 
 export const env = {
   ...raw,
+  FRONTEND_URL: frontendOrigin,
+  ENABLE_DEV_TOKENS: !isProduction && raw.ENABLE_DEV_TOKENS,
+  ALLOW_MOCK_TRANSCRIPTION: !isProduction && raw.ALLOW_MOCK_TRANSCRIPTION,
   WHISPER_CLI_PATH: resolvedWhisperCli,
   WHISPER_MODEL_PATH: resolvedWhisperModelPath,
   WHISPER_VAD_CLI_PATH: resolvedVadCli,
@@ -299,35 +350,27 @@ export const env = {
   ACCESS_TOKEN_SECRET: raw.ACCESS_TOKEN_SECRET,
   REFRESH_TOKEN_SECRET: raw.REFRESH_TOKEN_SECRET,
   isProduction,
+  isRender,
   isTest: raw.NODE_ENV === 'test',
   storageDir: path.isAbsolute(raw.STORAGE_DIR)
     ? raw.STORAGE_DIR
     : path.resolve(process.cwd(), raw.STORAGE_DIR),
-  corsOrigins: (raw.CORS_ORIGINS || raw.FRONTEND_URL)
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean),
+  corsOrigins: [...new Set([frontendOrigin, ...allowedOrigins.filter((origin): origin is string => Boolean(origin))])],
   whisperConfigured: fs.existsSync(resolvedWhisperModelPath),
   whisperVadConfigured,
   openaiSttConfigured: Boolean(raw.OPENAI_API_KEY && raw.OPENAI_API_KEY.trim()),
-  sttConfigured:
-    Boolean(raw.OPENAI_API_KEY && raw.OPENAI_API_KEY.trim()) ||
-    fs.existsSync(resolvedWhisperModelPath),
+  groqSttConfigured: Boolean(raw.GROQ_API_KEY),
   llmConfigured:
     raw.LLM_PROVIDER === 'gemini'
       ? Boolean(raw.GEMINI_API_KEY)
       : raw.LLM_PROVIDER === 'ollama',
   geminiConfigured: Boolean(raw.GEMINI_API_KEY),
-  emailConfigured: Boolean(raw.SMTP_HOST && raw.SMTP_USER && raw.SMTP_PASS),
+  emailConfigured: raw.EMAIL_PROVIDER === 'brevo'
+    ? Boolean(raw.BREVO_API_KEY && raw.BREVO_SENDER_EMAIL)
+    : Boolean(raw.SMTP_HOST && raw.SMTP_USER && raw.SMTP_PASS),
   generatedSecrets: !secretsPersisted,
-  cookieSecure: raw.COOKIE_SECURE ?? raw.FRONTEND_URL.startsWith('https://'),
+  cookieSecure: (isProduction && !localCompose) || (raw.COOKIE_SECURE ?? frontendOrigin.startsWith('https://')),
 };
-
-if (env.isProduction && !env.cookieSecure && !env.isTest) {
-  console.warn(
-    '⚠️  FRONTEND_URL is not HTTPS and COOKIE_SECURE is not enabled. Refresh cookies will not be marked Secure; use HTTPS in production.',
-  );
-}
 
 if (env.generatedSecrets && !env.isTest) {
   console.warn(
@@ -335,7 +378,7 @@ if (env.generatedSecrets && !env.isTest) {
   );
 }
 
-if (raw.WHISPER_USE_VAD && !env.whisperVadConfigured && !env.isTest) {
+if (env.whisperConfigured && raw.WHISPER_USE_VAD && !env.whisperVadConfigured && !env.isTest) {
   console.warn(
     '⚠️  Local Whisper VAD model/CLI not found. Noise filtering will rely on text filters only. Set WHISPER_VAD_MODEL_PATH and WHISPER_VAD_CLI_PATH (see README for local model download links).',
   );

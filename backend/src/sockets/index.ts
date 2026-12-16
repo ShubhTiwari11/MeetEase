@@ -1,4 +1,4 @@
-import { Server as HttpServer } from 'node:http';
+import { IncomingMessage, Server as HttpServer, ServerResponse } from 'node:http';
 import { Server, Socket } from 'socket.io';
 import { env } from '../config/env';
 import { logger } from '../utils/logger';
@@ -46,9 +46,16 @@ interface PresenceEntry {
 
 const presence = new Map<string, Map<string, PresenceEntry>>();
 const audioSessions = new Map<string, Map<string, AudioSession>>();
+const activeAudioSessions = new Set<AudioSession>();
 
 const MAX_MESSAGE_BYTES = 512 * 1024;
 const MAX_BYTES_PER_SECOND = 400 * 1024;
+const MAX_PRODUCTION_AUDIO_SESSIONS = 12;
+
+function closeAudioSession(audioSession: AudioSession) {
+  audioSession.session.close();
+  activeAudioSessions.delete(audioSession);
+}
 
 function getAudioMap(socketId: string): Map<string, AudioSession> {
   let map = audioSessions.get(socketId);
@@ -98,6 +105,15 @@ export function initSocket(server: HttpServer): Server {
 
   setIO(io);
 
+  if (env.isProduction) {
+    // Apply the allowlist to polling and WebSocket upgrades, including upgrades
+    // of an existing polling connection. Clients without Origin still need JWT auth.
+    io.engine.use((req: IncomingMessage, _res: ServerResponse, next: (error?: Error) => void) => {
+      const { origin } = req.headers;
+      next(origin && !env.corsOrigins.includes(origin) ? new Error('Origin is not allowed') : undefined);
+    });
+  }
+
   io.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth?.token as string | undefined;
@@ -132,14 +148,18 @@ export function initSocket(server: HttpServer): Server {
           ack?.({ ok: false, error: 'You do not have access to this meeting' });
           return;
         }
-        socket.join(meetingRoom(meetingId));
-        ((socket.data as any).meetings as Set<string>).add(meetingId);
-        addPresence(meetingId, { id: user.id, name: user.name, role: access.role });
-        io.to(meetingRoom(meetingId)).emit('participant:joined', {
-          meetingId,
-          participant: { id: user.id, name: user.name, role: access.role },
-          presence: presenceList(meetingId),
-        });
+        if (!socket.connected) return;
+        const meetings = (socket.data as any).meetings as Set<string>;
+        if (!meetings.has(meetingId)) {
+          socket.join(meetingRoom(meetingId));
+          meetings.add(meetingId);
+          addPresence(meetingId, { id: user.id, name: user.name, role: access.role });
+          io.to(meetingRoom(meetingId)).emit('participant:joined', {
+            meetingId,
+            participant: { id: user.id, name: user.name, role: access.role },
+            presence: presenceList(meetingId),
+          });
+        }
         ack?.({
           ok: true,
           role: access.role,
@@ -175,6 +195,7 @@ export function initSocket(server: HttpServer): Server {
           const meetingId = String(payload?.meetingId || '');
           const source = payload?.source === 'system' ? 'system' : 'mic';
           const access = await resolveMeetingAccess(meetingId, user.id);
+          if (!socket.connected) return;
           if (!access) {
             ack?.({ ok: false, error: 'You do not have access to this meeting' });
             return;
@@ -201,8 +222,18 @@ export function initSocket(server: HttpServer): Server {
           const key = `${meetingId}:${source}`;
           const map = getAudioMap(socket.id);
           const previous = map.get(key);
+          const sampleRate = Number(payload?.sampleRate ?? 16000);
+          if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 48000 ||
+            (env.isProduction && sampleRate !== 16000)) {
+            ack?.({ ok: false, error: 'Unsupported audio sample rate.' });
+            return;
+          }
+          if (env.isProduction && !previous && (map.size >= 2 || activeAudioSessions.size >= MAX_PRODUCTION_AUDIO_SESSIONS)) {
+            ack?.({ ok: false, error: 'The transcription server is busy. Try starting this audio source again shortly.' });
+            return;
+          }
           if (previous) {
-            previous.session.close();
+            closeAudioSession(previous);
             map.delete(key);
           }
 
@@ -219,8 +250,9 @@ export function initSocket(server: HttpServer): Server {
             session: provider.createSession(
               {
                 source,
-                language: payload?.language,
-                sampleRate: Number(payload?.sampleRate) || 16000,
+                language: typeof payload?.language === 'string' && /^[a-z]{2,3}$/i.test(payload.language)
+                  ? payload.language : undefined,
+                sampleRate,
               },
               {
                 onPartial: (segment) => handleSTT(socket, audioSession, segment, false, io),
@@ -240,14 +272,15 @@ export function initSocket(server: HttpServer): Server {
                     message: error.message,
                     recoverable: true,
                   });
-                  socket.emit('transcript:state', {
-                    meetingId,
-                    source,
-                    state: 'error',
-                  });
+                },
+                onRecovered: () => {
+                  if (map.get(key) === audioSession) {
+                    socket.emit('transcript:state', { meetingId, source, state: 'connected' });
+                  }
                 },
                 onClosed: () => {
-                  getAudioMap(socket.id).delete(key);
+                  if (map.has(key) && map.get(key) !== audioSession) return;
+                  map.delete(key);
                   socket.emit('transcript:state', {
                     meetingId,
                     source,
@@ -258,6 +291,7 @@ export function initSocket(server: HttpServer): Server {
             ),
           };
           map.set(key, audioSession);
+          activeAudioSessions.add(audioSession);
           socket.emit('transcript:state', { meetingId, source, state: 'connected' });
           ack?.({
             ok: true,
@@ -270,7 +304,7 @@ export function initSocket(server: HttpServer): Server {
           logger.warn('audio:start failed', err);
           ack?.({
             ok: false,
-            error: err instanceof Error ? err.message : 'Could not start transcription',
+            error: env.isProduction || !(err instanceof Error) ? 'Could not start transcription' : err.message,
           });
         }
       },
@@ -281,7 +315,7 @@ export function initSocket(server: HttpServer): Server {
       (payload: { meetingId?: string; source?: 'mic' | 'system'; data?: ArrayBuffer | Buffer }) => {
         const meetingId = String(payload?.meetingId || '');
         const source = payload?.source === 'system' ? 'system' : 'mic';
-        const session = getAudioMap(socket.id).get(`${meetingId}:${source}`);
+        const session = audioSessions.get(socket.id)?.get(`${meetingId}:${source}`);
         if (!session) return;
 
         const buffer = Buffer.isBuffer(payload?.data)
@@ -291,7 +325,7 @@ export function initSocket(server: HttpServer): Server {
             : ArrayBuffer.isView(payload?.data)
               ? Buffer.from(payload.data as any)
               : null;
-        if (!buffer || buffer.length === 0) return;
+        if (!buffer || buffer.length === 0 || buffer.length % 2 !== 0) return;
         if (buffer.length > MAX_MESSAGE_BYTES) {
           socket.emit('transcript:error', {
             meetingId,
@@ -350,31 +384,31 @@ export function initSocket(server: HttpServer): Server {
         } catch (err) {
           logger.warn('audio:stop finish failed', err);
           const message =
-            err instanceof Error ? err.message : 'Could not finish local transcription for this source.';
+            !env.isProduction && err instanceof Error ? err.message : 'Could not finish transcription for this source.';
           socket.emit('transcript:error', { meetingId, source, message, recoverable: true });
           ack?.({ ok: false, error: message });
         } finally {
-          session.session.close();
+          closeAudioSession(session);
           socket.emit('transcript:state', { meetingId, source, state: 'stopped' });
         }
       },
     );
 
     socket.on('disconnect', () => {
+      const sessions = audioSessions.get(socket.id);
+      audioSessions.delete(socket.id);
       const meetings = ((socket.data as any).meetings as Set<string>) || new Set<string>();
       for (const meetingId of meetings) {
         leaveMeeting(socket, meetingId, user);
       }
-      const sessions = audioSessions.get(socket.id);
       if (sessions) {
-        audioSessions.delete(socket.id);
         for (const session of sessions.values()) {
           // Best-effort flush of buffered audio so an interrupted session
           // doesn't silently lose the last chunk.
           void session.session
             .finish()
             .catch((err) => logger.warn('disconnect finish failed', err))
-            .finally(() => session.session.close());
+            .finally(() => closeAudioSession(session));
         }
       }
     });
@@ -480,7 +514,7 @@ export function initSocket(server: HttpServer): Server {
     if (sessions) {
       for (const [key, session] of sessions) {
         if (session.meetingId === meetingId) {
-          session.session.close();
+          closeAudioSession(session);
           sessions.delete(key);
         }
       }

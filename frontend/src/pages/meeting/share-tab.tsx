@@ -14,16 +14,21 @@ import {
 } from '@/components/ui';
 import { FeatureNotice } from '@/components/common';
 import { copyToClipboard, formatDateTime } from '@/lib/utils';
-import type { MeetingDetailBundle } from '@/lib/types';
+import type { EmailStatus, MeetingDetailBundle } from '@/lib/types';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface ShareResult {
   shareUrl: string;
   emailSent: boolean;
+  emailStatus: EmailStatus;
   expiresAt: string;
   invitation: { id: string };
 }
+
+const emailProblem = (status: EmailStatus) => status === 'not_configured'
+  ? 'Email delivery is not configured'
+  : 'Email delivery failed';
 
 export function ShareTab({ bundle }: { bundle: MeetingDetailBundle }) {
   const { meeting, capabilities, role, summary } = bundle;
@@ -44,7 +49,7 @@ export function ShareTab({ bundle }: { bundle: MeetingDetailBundle }) {
       if (result.emailSent) {
         toast.success('Summary emailed', 'The recipient can open it without signing in.');
       } else {
-        toast.info('Summary link created', 'Email delivery is not configured — copy the link and send it yourself.');
+        toast.info('Summary link created', `${emailProblem(result.emailStatus)}. You can copy the link and send it yourself.`);
       }
     },
     onError: (error) => {
@@ -151,7 +156,7 @@ export function ShareTab({ bundle }: { bundle: MeetingDetailBundle }) {
             <div className="space-y-2 rounded-lg border border-success/30 bg-success/[0.06] p-3">
               <p className="flex items-center gap-1.5 text-xs font-medium text-success">
                 <Check className="h-3.5 w-3.5" />
-                {emailResult.emailSent ? 'Summary email sent' : 'Link created — email delivery is not configured'}
+                {emailResult.emailSent ? 'Summary email submitted' : `Link created — ${emailProblem(emailResult.emailStatus)}`}
               </p>
               <p className="text-[11px] leading-5 text-muted-foreground">
                 {emailResult.emailSent

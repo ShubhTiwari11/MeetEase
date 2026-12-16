@@ -14,9 +14,11 @@ export function sanitizeMongoUri(uri: string): string {
       parsed.username = '';
       parsed.password = '';
     }
+    parsed.search = '';
+    parsed.hash = '';
     return parsed.toString();
   } catch {
-    return uri.replace(/\/\/[^@/]*@/, '//');
+    return uri.replace(/\/\/[^@/]*@/, '//').split(/[?#]/, 1)[0];
   }
 }
 
@@ -38,15 +40,18 @@ export async function connectDatabase(
     try {
       await mongoose.connect(target, {
         serverSelectionTimeoutMS: options.serverSelectionTimeoutMS ?? 10_000,
+        ...(uri ? {} : { dbName: env.MONGODB_DB_NAME }),
+        ...(env.isProduction ? { maxPoolSize: 10 } : {}),
       });
     } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
+      if (env.isProduction) {
+        throw new Error('Could not connect to configured MongoDB. Check MONGODB_URI, MONGODB_DB_NAME, and the database network access list.');
+      }
       const safeTarget = sanitizeMongoUri(target);
       throw new Error(
         `Could not connect to configured MongoDB at ${safeTarget}. ` +
-          `Make sure the MongoDB service is running and MONGODB_URI/MONGODB_DB_NAME in backend/.env are correct. ` +
-          `(${detail})`,
-        { cause: err },
+          `Make sure the MongoDB service is running and MONGODB_URI/MONGODB_DB_NAME in backend/.env are correct.` +
+          (err instanceof Error ? ` (${err.name})` : ''),
       );
     }
     logger.info(`MongoDB connected (${mongoose.connection.name})`);
@@ -59,13 +64,14 @@ export async function connectDatabase(
 
   const { MongoMemoryServer } = await import('mongodb-memory-server');
   const dbPath = path.resolve(process.cwd(), '.data/mongo');
+  const dbName = env.MONGODB_DB_NAME || 'meetease';
   fs.mkdirSync(dbPath, { recursive: true });
 
   const server = await MongoMemoryServer.create({
-    instance: { dbPath, storageEngine: 'wiredTiger', dbName: env.MONGODB_DB_NAME },
+    instance: { dbPath, storageEngine: 'wiredTiger', dbName },
   });
   memoryServer = server;
-  await mongoose.connect(server.getUri(), { dbName: env.MONGODB_DB_NAME });
+  await mongoose.connect(server.getUri(), { dbName });
   logger.warn(
     `No MONGODB_URI set — using embedded MongoDB at ${dbPath} (real MongoDB binary, dev only).`,
   );
@@ -86,7 +92,7 @@ export function databaseReady(): boolean {
 
 export function registerDatabaseEvents(): void {
   const connection = mongoose.connection;
-  connection.on('error', (err) => logger.error('MongoDB connection error', err));
+  connection.on('error', (err) => logger.error('MongoDB connection error', env.isProduction ? undefined : err));
   connection.on('disconnected', () => logger.warn('MongoDB disconnected'));
   connection.on('reconnected', () => logger.info('MongoDB reconnected'));
 }

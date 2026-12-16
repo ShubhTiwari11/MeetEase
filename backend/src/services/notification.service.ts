@@ -1,7 +1,7 @@
 import { Notification, NotificationType } from '../models/Notification';
 import { User } from '../models/User';
 import { emitToUser } from '../sockets/registry';
-import { sendMail } from './email.service';
+import { escapeEmailHtml, sendMail } from './email.service';
 import { env } from '../config/env';
 import { logger } from '../utils/logger';
 
@@ -46,10 +46,13 @@ async function notifyByEmail(notificationId: string, input: CreateNotificationIn
   if (!env.emailConfigured) return;
   const user = await User.findById(input.userId).select('email name preferences');
   if (!user || !user.preferences?.emailNotifications) return;
+  const url = input.meetingId && input.type !== 'meeting_invitation'
+    ? `${env.FRONTEND_URL}/meetings/${encodeURIComponent(input.meetingId)}`
+    : `${env.FRONTEND_URL}/${input.taskId ? 'tasks' : 'notifications'}`;
   const result = await sendMail({
     to: user.email,
     subject: input.title,
-    html: `<p>Hi ${user.name},</p><p>${input.message}</p><p style="color:#64748B">— MeetEase</p>`,
+    html: `<p>Hi ${escapeEmailHtml(user.name)},</p><p>${escapeEmailHtml(input.message)}</p><p><a href="${escapeEmailHtml(url)}">Open MeetEase</a></p><p style="color:#64748B">— MeetEase</p>`,
   });
   if (result.sent) {
     await Notification.updateOne({ _id: notificationId }, { emailSentAt: new Date() });

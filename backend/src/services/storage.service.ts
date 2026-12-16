@@ -83,7 +83,9 @@ export async function deleteStorageFile(storageKey: string): Promise<void> {
   try {
     await fsp.unlink(resolveStoragePath(storageKey));
   } catch (err) {
-    logger.warn(`Could not delete stored file ${storageKey}`, err);
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      logger.warn('Could not delete stored file', err);
+    }
   }
 }
 
@@ -102,5 +104,10 @@ export async function removeTempFile(tempPath: string): Promise<void> {
 
 export function storageInfo() {
   ensureBase();
-  return { driver: env.STORAGE_DRIVER as string, directory: baseDir, retentionDays: env.AUDIO_RETENTION_DAYS };
+  return {
+    driver: env.STORAGE_DRIVER,
+    ...(env.isProduction ? {} : { directory: baseDir }),
+    retentionDays: env.AUDIO_RETENTION_DAYS,
+    ephemeral: env.isRender,
+  };
 }

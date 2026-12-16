@@ -8,6 +8,7 @@ import { deleteStorageFile } from '../services/storage.service';
 import { createNotification } from '../services/notification.service';
 import { purgeDeletedContent } from '../services/meeting.service';
 import { logger } from '../utils/logger';
+import { jobStats } from './runner';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -93,11 +94,12 @@ export async function applyAudioRetention() {
 }
 
 export async function recoverStuckSummaries() {
+  const jobs = jobStats();
+  if (jobs.queued || jobs.running) return 0;
   const cutoff = new Date(Date.now() - 20 * 60 * 1000);
   const result = await Meeting.updateMany(
     {
       'ai.summaryStatus': 'processing',
-      'ai.summaryGeneratedAt': { $lt: cutoff },
       updatedAt: { $lt: cutoff },
     },
     {
@@ -112,11 +114,12 @@ export async function recoverStuckSummaries() {
 
 export async function runScheduledJobs() {
   try {
-    const [expired, reminders, retained, purged] = await Promise.all([
+    const [expired, reminders, retained, purged, recovered] = await Promise.all([
       expireInvitations(),
       sendDeadlineReminders(),
       applyAudioRetention(),
       purgeDeletedContent(),
+      recoverStuckSummaries(),
     ]);
     if (expired || reminders || retained || purged.tasks || purged.summaries || purged.meetings) {
       logger.info(
@@ -124,6 +127,7 @@ export async function runScheduledJobs() {
           `${purged.meetings} meetings/${purged.summaries} summaries/${purged.tasks} tasks purged`,
       );
     }
+    if (recovered) logger.info(`Marked ${recovered} interrupted summaries as retryable.`);
   } catch (err) {
     logger.error('Scheduled job cycle failed', err);
   }

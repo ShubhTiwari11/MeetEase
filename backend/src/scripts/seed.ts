@@ -12,6 +12,7 @@
  */
 import bcrypt from 'bcryptjs';
 import { connectDatabase, disconnectDatabase } from '../config/db';
+import { env } from '../config/env';
 import { User } from '../models/User';
 import { Meeting } from '../models/Meeting';
 import { Folder } from '../models/Folder';
@@ -66,6 +67,11 @@ const names: Record<SeedLine['speaker'], string> = {
 };
 
 async function main() {
+  if (env.isProduction) {
+    logger.error('The demo seed can only run outside production.');
+    process.exitCode = 1;
+    return;
+  }
   await connectDatabase();
 
   const existingMeeting = await Meeting.findOne({ title: MEETING_TITLE });
@@ -87,7 +93,7 @@ async function main() {
         preferences: { theme: 'system', autoSummarize: true, language: 'en', timezone: 'UTC' },
       },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
   );
 
   const collaborator = await User.findOneAndUpdate(
@@ -100,13 +106,13 @@ async function main() {
         role: 'user',
       },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
   );
 
   const folder = await Folder.findOneAndUpdate(
     { ownerId: demo._id, name: 'Product launches' },
     { $setOnInsert: { ownerId: demo._id, name: 'Product launches', color: '#8B5CF6' } },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
   );
 
   const startedAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
@@ -163,6 +169,7 @@ async function main() {
         },
       },
     ],
+    { updatePipeline: true },
   );
 
   meeting.status = 'completed';
@@ -176,7 +183,7 @@ async function main() {
   logger.info(
     `Seeded "${meeting.title}" with ${lines.length} segments, summary via ${summaryResult.provider}, ${taskResult.created} action items.`,
   );
-  logger.info(`Sign in with ${DEMO_EMAIL} / ${DEMO_PASSWORD}`);
+  logger.info(`Demo account ready: ${DEMO_EMAIL}`);
   void MeetingSummary;
   void ActionItem;
   void TranscriptSegment;

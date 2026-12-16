@@ -14,7 +14,8 @@ import { escapeRegex } from '../utils/text';
 import { getPagination, paginationMeta, Pagination } from '../utils/pagination';
 import { fallbackSpeakerName } from '../utils/speaker';
 import { emitToMeeting } from '../sockets/registry';
-import { deleteMeetingFiles, deleteStorageFile, persistUpload } from './storage.service';
+import { deleteMeetingFiles, deleteStorageFile, fileExists, persistUpload } from './storage.service';
+import { env } from '../config/env';
 import { queuePostMeetingJobs, queueSummary } from '../jobs/meeting.jobs';
 import { MeetingRole } from '../types';
 import { calculateMeetingStats } from './analytics.service';
@@ -197,12 +198,20 @@ export async function getMeetingDetail(meetingId: string, viewerRole: MeetingRol
 
   const canEdit = viewerRole === 'owner' || viewerRole === 'editor';
   const isOwner = viewerRole === 'owner';
+  const recording = meeting.recording;
+  const key = recording?.storageKey;
+  const hasRecording = Boolean(key && (!env.isRender || await fileExists(key)));
+  if (recording && key && !hasRecording) {
+    recording.storageKey = undefined;
+    recording.status = 'failed';
+    recording.error = 'This audio file is no longer available on the hosting instance.';
+  }
 
   return {
     meeting: {
       ...meeting,
       participantsCount: participantCount,
-      hasRecording: Boolean(meeting.recording?.storageKey),
+      hasRecording,
       summaryStatus: meeting.ai?.summaryStatus || 'none',
     },
     role: viewerRole,
@@ -213,7 +222,7 @@ export async function getMeetingDetail(meetingId: string, viewerRole: MeetingRol
       canDelete: isOwner,
       canManageTasks: canEdit,
       canChat: true,
-      canViewRecording: Boolean(meeting.recording?.storageKey),
+      canViewRecording: hasRecording,
     },
     summary,
     speakers,

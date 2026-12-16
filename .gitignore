@@ -36,6 +36,6 @@ npm-debug.log*
 .vite/
 
 # Local AI models / binaries (never commit)
-models/
+/models/
 *.bin
 *.gguf

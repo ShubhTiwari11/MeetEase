@@ -10,6 +10,7 @@ export interface STTHandlers {
   onPartial: (segment: STTSegment) => void;
   onFinal: (segment: STTSegment) => void;
   onError: (error: Error) => void;
+  onRecovered?: () => void;
   onClosed?: () => void;
 }
 

@@ -44,6 +44,10 @@ beforeAll(async () => {
   // heuristic analyser instead of calling a real Gemini endpoint.
   process.env.LLM_PROVIDER = 'heuristic';
   process.env.GEMINI_API_KEY = '';
+  process.env.STT_PROVIDER = 'openai';
+  process.env.OPENAI_API_KEY = '';
+  process.env.EMAIL_PROVIDER = 'smtp';
+  process.env.SMTP_HOST = '';
   mongo = await MongoMemoryServer.create({ instance: { dbName: 'meetease_test' } });
   await mongoose.connect(mongo.getUri(), { dbName: 'meetease_test' });
   const { createApp } = await import('../app');
@@ -62,9 +66,9 @@ describe('health and auth', () => {
     expect(res.body.data.status).toBe('ok');
     expect(res.body.data.features.speech).toHaveProperty('configured');
     expect(res.body.data.features.llm).toHaveProperty('configured');
-    expect(res.body.data.features.speech.provider).toBe('whisper');
-    // Local speech plus an honestly labelled analysis provider.
-    expect(['whisper', 'mock']).toContain(res.body.data.features.speech.provider);
+    const { speech } = res.body.data.features;
+    // Local Whisper is optional and model binaries are absent on a clean checkout.
+    expect(speech.provider).toBe(speech.configured ? 'whisper' : 'openai');
     expect(['gemini', 'ollama', 'heuristic']).toContain(res.body.data.features.llm.provider);
   });
 
@@ -433,9 +437,10 @@ describe('sharing and permissions', () => {
     expect(share.body.data.shareUrl).toContain('/summary/');
     expect(share.body.data.summaryUrl).toBe(share.body.data.shareUrl);
     expect(share.body.data.invitation.email).toBe('summary-recipient@example.com');
-    // SMTP is not configured in the test environment, so the link is returned
+    // Email is disabled in this test, so the link is returned
     // for manual delivery instead of pretending an email was sent.
     expect(share.body.data.emailSent).toBe(false);
+    expect(share.body.data.emailStatus).toBe('not_configured');
     const token = share.body.data.shareUrl.split('/summary/')[1];
     expect(token.startsWith('sm_')).toBe(true);
 

@@ -64,23 +64,22 @@ export async function createSummaryShare(input: {
 
   const shareUrl = `${env.FRONTEND_URL}/summary/${token}`;
 
-  let emailSent = false;
-  if (input.email) {
-    const result = await sendSummaryEmail({
+  const emailResult = input.email
+    ? await sendSummaryEmail({
       to: input.email,
       inviterName: input.inviter.name,
       meetingTitle: input.meeting.title,
       url: shareUrl,
       expiresAt,
-    });
-    emailSent = result.sent;
-  }
+    })
+    : undefined;
 
   return {
     invitationId: String(invitation._id),
     shareUrl,
     expiresAt,
-    emailSent,
+    emailSent: emailResult?.sent ?? false,
+    emailStatus: emailResult?.status ?? 'not_requested',
   };
 }
 

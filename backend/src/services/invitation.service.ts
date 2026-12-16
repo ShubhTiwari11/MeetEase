@@ -5,7 +5,7 @@ import { User } from '../models/User';
 import { env } from '../config/env';
 import { badRequest, conflict, forbidden, notFound } from '../utils/httpError';
 import { generateUrlToken, hashToken } from '../utils/tokens';
-import { sendInvitationEmail } from './email.service';
+import { sendInvitationEmail, type MailResult } from './email.service';
 import { isSummaryShareToken } from './summaryShare.service';
 import { createNotification } from './notification.service';
 import { emitToMeeting } from '../sockets/registry';
@@ -91,9 +91,9 @@ export async function createInvitation(input: {
   });
 
   const inviteUrl = `${env.FRONTEND_URL}/invite/${token}`;
-  let emailSent = false;
+  let emailResult: MailResult | undefined;
   if (email) {
-    const result = await sendInvitationEmail({
+    emailResult = await sendInvitationEmail({
       to: email,
       inviterName: inviter.name,
       meetingTitle: meeting.title,
@@ -101,7 +101,6 @@ export async function createInvitation(input: {
       url: inviteUrl,
       expiresAt: invitation.expiresAt,
     });
-    emailSent = result.sent;
   }
 
   if (invitedUser) {
@@ -115,7 +114,13 @@ export async function createInvitation(input: {
     }).catch((err) => logger.warn('Invitation notification failed', err));
   }
 
-  return { invitation: publicInvitation(invitation), inviteUrl, emailSent, expiresAt: invitation.expiresAt };
+  return {
+    invitation: publicInvitation(invitation),
+    inviteUrl,
+    emailSent: emailResult?.sent ?? false,
+    emailStatus: emailResult?.status ?? 'not_requested',
+    expiresAt: invitation.expiresAt,
+  };
 }
 
 function targetedId(user: any) {

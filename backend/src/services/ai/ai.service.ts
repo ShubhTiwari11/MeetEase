@@ -582,7 +582,7 @@ export async function generateSummaryNow(
           deletedAt: null,
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
 
     await Meeting.updateOne(
@@ -1263,7 +1263,7 @@ export async function extractTasksNow(
           createdBy: new Types.ObjectId(actorId),
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
 
     if (item) {

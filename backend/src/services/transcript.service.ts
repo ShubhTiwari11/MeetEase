@@ -76,7 +76,7 @@ export async function ensureSpeaker(
         isUnknown,
       },
     },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: 'after' },
   ).lean();
 
   return {
@@ -443,7 +443,7 @@ export async function renameSpeaker(meetingId: string, speakerId: string, displa
   const speaker = await Speaker.findOneAndUpdate(
     { meetingId, speakerId },
     { displayName, isUnknown: false },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!speaker) throw notFound('Speaker not found');
   return speaker;

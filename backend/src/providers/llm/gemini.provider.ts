@@ -29,6 +29,7 @@ export class GeminiProvider implements LLMProvider {
     const endpoint = `${env.GEMINI_BASE_URL.replace(/\/$/, '')}/models/${encodeURIComponent(model)}:generateContent`;
     return fetch(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': env.GEMINI_API_KEY as string,
@@ -90,7 +91,7 @@ export class GeminiProvider implements LLMProvider {
         true,
       );
     }
-    return new ProviderError('gemini', message, status >= 500);
+    return new ProviderError('gemini', `Gemini request failed (${status}).`, status >= 500);
   }
 
   async complete(options: LLMCompletionOptions): Promise<string> {
@@ -129,7 +130,7 @@ export class GeminiProvider implements LLMProvider {
         if (!text) {
           const blockReason = asText(data?.promptFeedback?.blockReason) || asText(data?.candidates?.[0]?.finishReason);
           if (blockReason) {
-            throw new ProviderError('gemini', `Gemini returned no content (${blockReason}).`, false);
+            throw new ProviderError('gemini', 'Gemini returned no content.', false);
           }
           throw new ProviderError('gemini', 'Gemini returned an empty response.', true);
         }
@@ -142,8 +143,7 @@ export class GeminiProvider implements LLMProvider {
       if ((err as Error)?.name === 'AbortError') {
         throw new ProviderError('gemini', `Gemini request timed out after ${env.LLM_TIMEOUT_MS}ms.`, true);
       }
-      const message = err instanceof Error ? err.message : 'Gemini request failed';
-      throw new ProviderError('gemini', message, true);
+      throw new ProviderError('gemini', 'Gemini request failed.', true);
     } finally {
       clearTimeout(timeout);
     }

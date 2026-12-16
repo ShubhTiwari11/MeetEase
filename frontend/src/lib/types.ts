@@ -74,6 +74,7 @@ export interface Meeting {
     durationMs?: number;
     channels: string[];
     uploadedAt?: string;
+    error?: string;
   };
   ai?: {
     summaryStatus: SummaryState;
@@ -384,6 +385,8 @@ export interface AiStatus {
   chunking: { maxCharsPerChunk: number; overlapSegments: number };
 }
 
+export type EmailStatus = 'sent' | 'not_configured' | 'failed' | 'not_requested';
+
 export interface HealthData {
   status: string;
   uptimeSec: number;
@@ -392,8 +395,8 @@ export interface HealthData {
   features: {
     speech: SpeechStatus;
     llm: AiStatus['llm'];
-    email: { configured: boolean };
-    storage: { driver: string; directory: string; retentionDays: number };
+    email: { configured: boolean; provider?: 'smtp' | 'brevo' };
+    storage: { driver: string; directory?: string; retentionDays: number; ephemeral?: boolean };
     jobs: { queued: number; running: number };
   };
 }

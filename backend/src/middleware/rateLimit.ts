@@ -20,7 +20,7 @@ export const authLimiter = rateLimit({
   max: env.AUTH_RATE_LIMIT_MAX,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  skip: () => env.isTest || process.env.AUTH_RATE_LIMIT_DISABLED === 'true',
+  skip: () => env.isTest || (!env.isProduction && process.env.AUTH_RATE_LIMIT_DISABLED === 'true'),
   message: {
     success: false,
     error: {

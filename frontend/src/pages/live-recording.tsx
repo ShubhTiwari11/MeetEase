@@ -22,7 +22,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { getSocket } from '@/lib/socket';
+import { connectSocket, getSocket } from '@/lib/socket';
 import {
   describeCaptureError,
   getCaptureSupport,
@@ -68,6 +68,7 @@ const IDLE_SOURCES: Record<CaptureSource, SourceState> = {
   mic: { status: 'idle' },
   system: { status: 'idle' },
 };
+const STT_UNAVAILABLE = 'Server transcription is not configured. Check the server speech-to-text settings.';
 
 interface Notice {
   id: number;
@@ -248,7 +249,7 @@ export function LiveRecordingPage() {
         const source = payload.source === 'system' ? 'system' : 'mic';
         if (payload.state === 'connected') {
           setConnectionState('live');
-          setSourceState(source, { status: muted[source] ? 'muted' : 'connected' });
+          setSourceState(source, { status: muted[source] ? 'muted' : paused ? 'paused' : 'connected' });
         } else if (payload.state === 'processing') {
           setSourceState(source, { status: 'connecting', detail: 'Transcribing the final audio…' });
         } else if (payload.state === 'error') {
@@ -388,16 +389,23 @@ export function LiveRecordingPage() {
 
     setSourceState(source, { status: 'connecting' });
     try {
+      const socket = getSocket();
+      const socketId = socket.id;
       const capture = await startPcmCapture(stream, {
         onLevel: (level) => setLevels((prev) => ({ ...prev, [source]: level })),
         onChunk: (chunk) => {
-          getSocket().emit('audio:chunk', {
+          if (!socket.connected || socket.id !== socketId) return;
+          socket.emit('audio:chunk', {
             meetingId: currentMeeting._id,
             source,
             data: chunk,
           });
         },
       });
+      if (!socket.connected || socket.id !== socketId || streamsRef.current[source] !== stream) {
+        capture.stop();
+        return;
+      }
       capturesRef.current[source] = capture;
       capture.setPaused(paused);
       capture.setMuted(muted[source]);
@@ -454,9 +462,7 @@ export function LiveRecordingPage() {
     if (!currentMeeting) return;
 
     if (!serverStt) {
-      const message =
-        speech?.limitation ||
-        'Server transcription is not configured. Add OPENAI_API_KEY to backend/.env.';
+      const message = speech?.limitation || STT_UNAVAILABLE;
       setSourceState(source, { status: 'error', detail: message });
       pushNotice(message, 'error');
       return;
@@ -467,7 +473,7 @@ export function LiveRecordingPage() {
 
     setSourceState(source, { status: 'connecting' });
     await new Promise<void>((resolve) => {
-      socket.emit(
+      socket.timeout(8000).emit(
         'audio:start',
         {
           meetingId: currentMeeting._id,
@@ -475,7 +481,7 @@ export function LiveRecordingPage() {
           offsetSec,
           sampleRate: 16000,
         },
-        async (ack: {
+        async (error: Error | null, ack?: {
           ok: boolean;
           mode?: string;
           error?: string;
@@ -484,7 +490,9 @@ export function LiveRecordingPage() {
         }) => {
           try {
             if (!ack?.ok) {
-              const message = ack?.error || ack?.message || 'Could not start server transcription.';
+              const message = error
+                ? 'The server did not confirm transcription. Check the connection.'
+                : ack?.error || ack?.message || 'Could not start server transcription.';
               setSourceState(source, { status: 'error', detail: message });
               pushNotice(message, 'error');
               return;
@@ -505,13 +513,41 @@ export function LiveRecordingPage() {
     });
   };
 
+  const startAudioSessionRef = React.useRef(startAudioSession);
+  startAudioSessionRef.current = startAudioSession;
+  React.useEffect(() => {
+    if (phase !== 'live') return;
+    const socket = getSocket();
+    const resume = () => {
+      for (const source of sourcesRef.current) {
+        if (streamsRef.current[source]) void startAudioSessionRef.current(source);
+      }
+    };
+    const disconnect = () => {
+      setConnectionState('connecting');
+      for (const source of sourcesRef.current) {
+        capturesRef.current[source]?.stop();
+        delete capturesRef.current[source];
+        if (streamsRef.current[source]) {
+          setSourceState(source, { status: 'disconnected', detail: 'Reconnecting to transcription…' });
+        }
+      }
+      pushNotice('Transcription disconnected. Audio from the gap may be missing from the transcript.', 'warning');
+    };
+    socket.on('connect', resume);
+    socket.on('disconnect', disconnect);
+    if (socket.connected) resume();
+    else connectSocket();
+    return () => {
+      socket.off('connect', resume);
+      socket.off('disconnect', disconnect);
+    };
+  }, [phase, pushNotice, setSourceState]);
+
   const beginRecording = async () => {
     setError(null);
     if (!serverStt) {
-      setError(
-        speech?.limitation ||
-          'Server transcription is not configured. Add OPENAI_API_KEY to backend/.env, then restart the server.',
-      );
+      setError(speech?.limitation || STT_UNAVAILABLE);
       return;
     }
     setStarting(true);
@@ -633,8 +669,6 @@ export function LiveRecordingPage() {
         return next;
       });
 
-      await Promise.all(nextSources.map((source) => startAudioSession(source)));
-
       if (!joined && joinError) {
         pushNotice(joinError, 'warning');
       }
@@ -670,24 +704,21 @@ export function LiveRecordingPage() {
       capturesRef.current[source]?.stop();
       delete capturesRef.current[source];
     }
-    await Promise.all(
+    const flushed = socket.connected ? await Promise.all(
       sourcesRef.current.map(
         (source) =>
-          new Promise<void>((resolve) => {
-            let settled = false;
-            const done = () => {
-              if (settled) return;
-              settled = true;
-              resolve();
-            };
-            const timeout = window.setTimeout(done, 15000);
-            socket.emit('audio:stop', { meetingId: current._id, source }, () => {
-              window.clearTimeout(timeout);
-              done();
-            });
+          new Promise<boolean>((resolve) => {
+            socket.timeout(speech?.provider === 'groq' ? 25000 : 15000).emit(
+              'audio:stop',
+              { meetingId: current._id, source },
+              (error: Error | null, ack?: { ok: boolean }) => resolve(!error && Boolean(ack?.ok)),
+            );
           }),
       ),
-    );
+    ) : [false];
+    if (!flushed.every(Boolean)) {
+      toast.info('Final transcription could not be confirmed', 'Some audio may be missing from the transcript.');
+    }
 
     Object.values(streamsRef.current).forEach((stream) => stopMediaStream(stream));
     streamsRef.current = {};
@@ -713,7 +744,7 @@ export function LiveRecordingPage() {
     }
 
     try {
-      await api.stopMeeting(current._id, {
+      const stopped = await api.stopMeeting(current._id, {
         durationMs,
         channels: sourcesRef.current.length ? sourcesRef.current : ['mic'],
       });
@@ -737,7 +768,7 @@ export function LiveRecordingPage() {
       await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       toast.success(
         'Recording stopped',
-        segments.length
+        stopped.summaryStatus === 'processing'
           ? 'Transcript saved. Summary and action items are processing in the background.'
           : 'No final transcript segments were captured, so no AI summary will be generated.',
       );
@@ -1019,8 +1050,7 @@ export function LiveRecordingPage() {
                     <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
                       {serverStt
                         ? `${speech?.label || 'Server transcription'} handles the microphone and meeting audio. Final segments are saved with timestamps.`
-                        : speech?.limitation ||
-                          'Add OPENAI_API_KEY to backend/.env, then restart the server. Browser speech recognition is not used.'}
+                        : speech?.limitation || STT_UNAVAILABLE}
                     </p>
                   </div>
 
@@ -1029,14 +1059,7 @@ export function LiveRecordingPage() {
                       tone="destructive"
                       icon={<AlertTriangle className="h-4 w-4" />}
                       title="Server transcription is not configured"
-                      description={
-                        <>
-                          Add <code className="rounded bg-muted px-1">OPENAI_API_KEY</code> to{' '}
-                          <code className="rounded bg-muted px-1">backend/.env</code> and restart the API. MeetEase
-                          records and transcribes on the server only — it will not silently fall back to browser speech
-                          recognition.
-                        </>
-                      }
+                      description={speech?.limitation || STT_UNAVAILABLE}
                     />
                   )}
 

@@ -27,7 +27,7 @@ export default defineConfig({
     },
   },
   build: {
-    sourcemap: true,
+    sourcemap: false,
     chunkSizeWarningLimit: 600,
     rollupOptions: {
       output: {
@@ -36,9 +36,8 @@ export default defineConfig({
           if (id.includes('recharts') || id.includes('/d3-')) return 'charts';
           if (id.includes('@radix-ui')) return 'radix';
           if (id.includes('@tanstack')) return 'query';
-          if (id.includes('react-router') || id.includes('/react/') || id.includes('react-dom')) {
-            return 'react';
-          }
+          // Keep React and its shared dependencies together so dependent
+          // chunks do not evaluate against a partially initialized React.
           return 'vendor';
         },
       },

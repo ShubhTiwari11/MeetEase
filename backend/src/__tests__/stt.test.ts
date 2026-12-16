@@ -19,7 +19,7 @@ describe('server-side STT selection', () => {
   });
 
   it('prefers OpenAI transcription when OPENAI_API_KEY is configured', async () => {
-    const stt = await loadStt({ OPENAI_API_KEY: 'sk-test-key', OPENAI_TRANSCRIPTION_MODEL: 'whisper-1' });
+    const stt = await loadStt({ STT_PROVIDER: 'openai', OPENAI_API_KEY: 'sk-test-key', OPENAI_TRANSCRIPTION_MODEL: 'whisper-1' });
 
     expect(stt.getStreamingSTTProvider()?.id).toBe('openai');
 
@@ -63,6 +63,57 @@ describe('server-side STT selection', () => {
     expect(status.mode).toBe('unconfigured');
     expect(status.limitation).toBe(stt.STT_CONFIG_ERROR);
     expect(stt.STT_CONFIG_ERROR.toLowerCase()).toContain('browser speech recognition is not used');
+  });
+
+  it('does not fall back to OpenAI when Groq is selected without a key', async () => {
+    const stt = await loadStt({ STT_PROVIDER: 'groq', GROQ_API_KEY: '', OPENAI_API_KEY: 'test-key' });
+    expect(stt.getStreamingSTTProvider()).toBeNull();
+    expect(stt.sttStatus()).toMatchObject({ provider: 'groq', configured: false });
+  });
+
+  it('uses Groq for both sources, skipping silence and preserving timestamps after a quota gap', async () => {
+    const stt = await loadStt({ STT_PROVIDER: 'groq', GROQ_API_KEY: 'test-key', GROQ_STT_CHUNK_SECONDS: '15' });
+    expect(stt.sttStatus()).toMatchObject({ provider: 'groq', model: 'whisper-large-v3-turbo', configured: true });
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'retry-after': '60' } }))
+      .mockImplementation(async () => Response.json({ segments: [{ start: 0, end: 1, text: 'अगली बैठक शुक्रवार को है।' }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const provider = stt.getStreamingSTTProvider()!;
+    const finals = vi.fn();
+    const errors = vi.fn();
+    const makeSession = (source: string) => provider.createSession({ source }, {
+      onFinal: finals, onError: errors, onPartial: vi.fn(),
+    });
+    const mic = makeSession('mic');
+    const system = makeSession('system');
+    const speech = Buffer.alloc(15 * 16000 * 2, 16);
+
+    // Silent audio does not consume quota, but it still advances the timeline.
+    mic.sendAudio(Buffer.alloc(speech.length));
+    mic.sendAudio(speech);
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledTimes(1));
+    system.sendAudio(speech);
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledTimes(2));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(finals).not.toHaveBeenCalled();
+    expect(errors.mock.calls[0][0].message).toMatch(/rate limited/);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 61_000);
+      mic.sendAudio(speech);
+      system.sendAudio(speech);
+      await Promise.all([mic.finish(), system.finish()]);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const [url, request] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.groq.com/openai/v1/audio/transcriptions');
+    expect(request?.headers).toMatchObject({ Authorization: 'Bearer test-key' });
+    expect(Buffer.from(request!.body as Buffer).toString('utf8', 0, 750)).toContain('verbose_json');
+    expect(finals).toHaveBeenCalledWith(expect.objectContaining({ speakerId: 'mic', startTime: 30, endTime: 31 }));
+    expect(finals).toHaveBeenCalledWith(expect.objectContaining({ speakerId: 'system', startTime: 15, endTime: 16 }));
   });
 });
 

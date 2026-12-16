@@ -219,10 +219,7 @@ export async function forgotPassword(email: string) {
   await user.save();
 
   const resetUrl = `${env.FRONTEND_URL}/reset-password?token=${token}`;
-  const result = await sendPasswordResetEmail(user.email, user.name, resetUrl);
-  if (!result.sent && !env.isProduction) {
-    logger.info(`Password reset link (dev): ${resetUrl}`);
-  }
+  await sendPasswordResetEmail(user.email, user.name, resetUrl);
 
   return {
     devResetToken: !env.isProduction && env.ENABLE_DEV_TOKENS ? token : undefined,
