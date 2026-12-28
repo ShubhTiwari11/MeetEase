@@ -4,6 +4,7 @@ import { Folder } from '../models/Folder';
 import { MeetingSummary } from '../models/MeetingSummary';
 import { ActionItem } from '../models/ActionItem';
 import { MeetingChatMessage } from '../models/MeetingChatMessage';
+import { MeetingRagChunk } from '../models/MeetingRagChunk';
 import { MeetingInvitation } from '../models/MeetingInvitation';
 import { Notification } from '../models/Notification';
 import { Speaker } from '../models/Speaker';
@@ -492,6 +493,7 @@ export async function permanentlyDeleteMeeting(meeting: any) {
     ActionItem.deleteMany({ meetingId }),
     MeetingInvitation.deleteMany({ meetingId }),
     MeetingChatMessage.deleteMany({ meetingId }),
+    MeetingRagChunk.deleteMany({ meetingId }),
     Notification.deleteMany({ meetingId }),
   ]);
   await Meeting.deleteOne({ _id: meeting._id });

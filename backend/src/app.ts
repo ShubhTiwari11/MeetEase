@@ -14,6 +14,7 @@ import { errorHandler, notFoundHandler } from './middleware/error';
 import { logger } from './utils/logger';
 import { storageInfo } from './services/storage.service';
 import { llmStatus } from './providers/llm';
+import { ragStatus } from './services/ai/rag.service';
 import { sttStatus } from './providers/stt';
 import { jobStats } from './jobs/runner';
 import { openApiSpec } from './docs/openapi';
@@ -89,6 +90,7 @@ export function createApp(): Express {
         features: {
           speech: sttStatus(),
           llm: llmStatus(),
+          rag: ragStatus(),
           email: { configured: env.emailConfigured, provider: env.EMAIL_PROVIDER },
           storage: storageInfo(),
           jobs: jobStats(),

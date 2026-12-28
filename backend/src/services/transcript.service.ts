@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { Meeting } from '../models/Meeting';
+import { MeetingRagChunk } from '../models/MeetingRagChunk';
 import { Speaker, SPEAKER_COLORS } from '../models/Speaker';
 import { TranscriptSegment, TranscriptSource } from '../models/TranscriptSegment';
 import { AnalysisSegment, AnalysisSegmentPart } from './ai/types';
@@ -418,6 +419,7 @@ export async function updateSegment(
   segment.editedAt = new Date();
   segment.editedBy = new Types.ObjectId(userId);
   await segment.save();
+  await MeetingRagChunk.deleteMany({ meetingId });
   return segment;
 }
 
@@ -437,6 +439,7 @@ export async function deleteSegment(meetingId: string, segmentId: string) {
       },
     },
   );
+  await MeetingRagChunk.deleteMany({ meetingId });
 }
 
 export async function renameSpeaker(meetingId: string, speakerId: string, displayName: string) {
@@ -446,5 +449,6 @@ export async function renameSpeaker(meetingId: string, speakerId: string, displa
     { returnDocument: 'after' },
   );
   if (!speaker) throw notFound('Speaker not found');
+  await MeetingRagChunk.deleteMany({ meetingId });
   return speaker;
 }

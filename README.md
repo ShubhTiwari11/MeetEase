@@ -10,7 +10,7 @@ MeetEase is a full-stack meeting assistant. It captures browser audio, transcrib
 
 - **Record and transcribe:** Capture the microphone, a shared browser tab, or both. See timestamped transcript segments as they arrive, with separate microphone and tab audio labels.
 - **Review and follow up:** Generate editable Gemini summaries with decisions, open questions, and transcript references. Extract action items with assignees and deadlines when supported by the conversation, then update their status and priority.
-- **Find past meetings:** Browse meeting history, organize meetings with folders and tags, search transcripts, or ask questions about saved meetings with citations.
+- **Find past meetings:** Browse meeting history, organize meetings with folders and tags, search transcripts, or ask questions about saved meetings with transcript citations. Each meeting summary includes an **Ask AI** entry point backed by LangChain.js retrieval-augmented generation (RAG).
 - **Share and export:** Invite collaborators with viewer or editor access, or copy an expiring, revocable summary-only link. Export transcripts as TXT, SRT, VTT, or JSON and summaries as Markdown, TXT, PDF, or DOCX. Download audio while the recording file is available.
 
 ## Screenshots
@@ -33,16 +33,16 @@ flowchart LR
     Render["Render web service · Node.js · Express · Socket.IO"]
     Atlas[("MongoDB Atlas")]
     Groq["Groq · Whisper Large V3 Turbo"]
-    Gemini["Google Gemini"]
+    Gemini["Google Gemini · chat and embeddings"]
     Browser <-->|HTTPS / REST · WebSocket audio and events| Render
-    Render <-->|Users, meetings, transcripts, summaries, tasks| Atlas
+    Render <-->|Users, meetings, transcripts, summaries, tasks, RAG chunks| Atlas
     Render <-->|Audio chunks and timed transcript segments| Groq
-    Render <-->|Saved transcript and structured analysis| Gemini
+    Render <-->|Transcript analysis, embeddings and grounded answers| Gemini
 ```
 
 Express serves the Vite build, handles React Router refreshes, and hosts `/api` and `/socket.io` on the same origin. The browser converts each audio source to 16 kHz mono PCM and streams it independently over authenticated Socket.IO. Express sends the audio in chunks to Groq and persists final segments in Atlas using Mongoose. When a meeting ends, background jobs use the saved transcript to generate summaries and action items with Gemini. If Gemini is unavailable, enabled heuristic analysis is clearly labelled.
 
-The frontend uses React, TypeScript, Tailwind CSS, Radix UI, and TanStack Query. The backend uses Node.js, Express, TypeScript, Mongoose, and Socket.IO. See the [API reference](https://meetease-9mjh.onrender.com/api/docs/) and [health endpoint](https://meetease-9mjh.onrender.com/api/health).
+The frontend uses React, TypeScript, Tailwind CSS, Radix UI, and TanStack Query. The backend uses Node.js, Express, TypeScript, Mongoose, and Socket.IO, with LangChain.js and Gemini for meeting Q&A. See the [API reference](https://meetease-9mjh.onrender.com/api/docs/) and [health endpoint](https://meetease-9mjh.onrender.com/api/health).
 
 ## Run locally
 
@@ -59,6 +59,18 @@ npm run dev
 
 Open [localhost:5173](http://localhost:5173). The API runs on [localhost:4000](http://localhost:4000/api/docs/); Vite proxies API and Socket.IO requests during development. Register a local account to get started.
 
+### Meeting Q&A with LangChain.js RAG
+
+Opening **Ask AI** from a meeting summary (or the meeting's AI tab) calls `POST /api/meetings/:id/ai/chat`. The endpoint still requires JWT authentication and meeting access, and answers use only the saved transcript:
+
+1. LangChain.js `RecursiveCharacterTextSplitter` splits transcript segments into overlapping chunks (default 900 characters with 150 characters of overlap), preserving each chunk's segment ID, speaker and timestamp.
+2. LangChain.js `GoogleGenerativeAIEmbeddings` creates vectors with Gemini (`gemini-embedding-001`, 768 dimensions by default).
+3. Chunks and vectors are persisted in MongoDB (`MeetingRagChunk`) beside the transcript—no separate vector database is required. The index is reused while the transcript is unchanged and rebuilt automatically after transcript edits, speaker renames, or segment deletion.
+4. For each question, the query embedding is compared against the meeting's stored chunks using cosine similarity, and the top matching chunks (default 6) are placed in a LangChain.js `ChatPromptTemplate` grounded prompt.
+5. `ChatGoogleGenerativeAI` returns strict JSON with an answer and citations. Citations are verified against retrieved segments and anchored to real speakers, timestamps and quotes. If the transcript does not support an answer, MeetEase replies **"I couldn't find that in this meeting's transcript."** with no citations.
+
+If Gemini is unavailable or no key is configured, the existing labelled deterministic transcript-retrieval fallback remains available (subject to `ALLOW_HEURISTIC_AI`). RAG metadata is exposed in `GET /api/health` under `features.rag` (framework, embedding model, dimensions, chunk settings; no secrets).
+
 ### Environment variables
 
 Edit the ignored `backend/.env` locally. Set production values in the Render dashboard. Provider keys and credentials belong on the backend only.
@@ -69,7 +81,7 @@ Edit the ignored `backend/.env` locally. Set production values in the Render das
 | Sessions and public URL | `ACCESS_TOKEN_SECRET` and `REFRESH_TOKEN_SECRET` are generated locally if absent; production requires two distinct secrets of at least 32 characters. `FRONTEND_URL` is the browser origin and the base URL for shared links. |
 | **Local Whisper** | Set `STT_PROVIDER=whisper`, install [whisper.cpp](https://github.com/ggml-org/whisper.cpp), and set `WHISPER_CLI_PATH` and `WHISPER_MODEL_PATH`. For example, download [`ggml-small.en.bin`](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin) into the ignored root `models/` directory. Audio is transcribed on the machine running Express. |
 | **Hosted Groq Whisper** | Set `STT_PROVIDER=groq`, `GROQ_API_KEY`, and optionally `GROQ_TRANSCRIPTION_MODEL` (default `whisper-large-v3-turbo`). Express sends audio chunks to Groq; no local Whisper model is needed. |
-| AI analysis | Set `LLM_PROVIDER=gemini` and `GEMINI_API_KEY`. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`; `ALLOW_HEURISTIC_AI` controls the labelled fallback. |
+| AI analysis and RAG | Set `LLM_PROVIDER=gemini` and `GEMINI_API_KEY` (the same key is used for chat and embeddings). `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. Optional RAG tuning: `GEMINI_EMBEDDING_MODEL` (`gemini-embedding-001`), `GEMINI_EMBEDDING_DIMENSIONS` (`768`), `RAG_CHUNK_SIZE` (`900`), `RAG_CHUNK_OVERLAP` (`150`) and `RAG_TOP_K` (`6`). `ALLOW_HEURISTIC_AI` controls the labelled fallback. |
 | Optional email | Local SMTP uses `EMAIL_PROVIDER=smtp` and the `SMTP_*` settings. Render can use `EMAIL_PROVIDER=brevo`, `BREVO_API_KEY`, and `BREVO_SENDER_EMAIL`. Email delivery is not configured on the public demo; copy the share link instead. |
 
 See [`backend/.env.example`](backend/.env.example) for the full local template.
@@ -79,11 +91,15 @@ npm test
 npm run typecheck
 npm run lint
 npm run build
+# Focused LangChain.js RAG tests (chunking, retrieval, grounding, auth, empty transcripts)
+npm run test -w backend -- src/__tests__/rag.test.ts
 # Optional browser tests: npx playwright install chromium && npm run test:e2e
 ```
+
+To verify live RAG locally, put a Gemini key in `backend/.env` (`LLM_PROVIDER=gemini`), run `npm run dev`, create a meeting with a transcript, and ask a supported and an unsupported question in **Ask AI**. The supported answer should cite transcript timestamps; the unsupported question should return "I couldn't find that in this meeting's transcript." `GET /api/health` reports `features.rag.configured: true`.
 
 ## Demo limits
 
 - **Audio capture:** Requires HTTPS or localhost and browser permission. For tab audio, use desktop Chromium and enable **Share tab audio** in the picker. Source labels distinguish microphone from tab audio; they do not identify individual speakers.
-- **Free tiers:** [Render Free](https://render.com/docs/free) can sleep after 15 minutes of inactivity. [Groq](https://console.groq.com/docs/rate-limits) and [Gemini](https://ai.google.dev/gemini-api/docs/rate-limits) enforce request and usage quotas; transcript updates or analysis can be delayed or unavailable when limits are reached.
+- **Free tiers:** [Render Free](https://render.com/docs/free) can sleep after 15 minutes of inactivity. [Groq](https://console.groq.com/docs/rate-limits) and [Gemini](https://ai.google.dev/gemini-api/docs/rate-limits) enforce request and usage quotas; transcript updates, analysis, or RAG answers can be delayed or unavailable when limits are reached. The first question on a new or edited transcript also makes embedding requests before answering.
 - **Storage:** Meeting data persists in Atlas. Uploaded audio is stored on Render’s ephemeral filesystem and may disappear on restarts, redeploys, or sleep.

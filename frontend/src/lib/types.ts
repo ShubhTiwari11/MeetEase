@@ -370,6 +370,19 @@ export interface SpeechStatus {
   limitation?: string;
 }
 
+export interface RagStatus {
+  configured: boolean;
+  framework: string;
+  provider: string;
+  embeddingModel: string;
+  dimensions: number;
+  vectorStore: string;
+  splitter: string;
+  chunkSize: number;
+  chunkOverlap: number;
+  topK: number;
+}
+
 export interface AiStatus {
   llm: {
     provider: string;
@@ -381,6 +394,7 @@ export interface AiStatus {
     label?: string;
     limitation?: string;
   };
+  rag?: RagStatus;
   heuristicAllowed: boolean;
   chunking: { maxCharsPerChunk: number; overlapSegments: number };
 }
@@ -395,6 +409,7 @@ export interface HealthData {
   features: {
     speech: SpeechStatus;
     llm: AiStatus['llm'];
+    rag?: RagStatus;
     email: { configured: boolean; provider?: 'smtp' | 'brevo' };
     storage: { driver: string; directory?: string; retentionDays: number; ephemeral?: boolean };
     jobs: { queued: number; running: number };

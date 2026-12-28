@@ -290,6 +290,23 @@ export function SummaryTab({
         </CardContent>
       </Card>
 
+      <Card className="border-primary/20 bg-primary/[0.03]">
+        <CardHeader className="flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-primary" /> Ask AI
+            </CardTitle>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">
+              Ask questions about this transcript. Answers use LangChain.js retrieval-augmented generation and cite
+              the transcript moments they come from.
+            </p>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => onNavigate?.('chat')} disabled={!capabilities.canChat}>
+            Ask AI <ArrowRight className="h-3.5 w-3.5" />
+          </Button>
+        </CardHeader>
+      </Card>
+
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

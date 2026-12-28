@@ -61,6 +61,8 @@ export function LiveDot({ className }: { className?: string }) {
 const PROVIDER_LABELS: Record<string, string> = {
   heuristic: 'Heuristic analysis',
   gemini: 'Gemini (free tier)',
+  'gemini-rag': 'Gemini RAG',
+  retrieval: 'Transcript retrieval',
   'whisper-local': 'Whisper (local)',
   whisper: 'Whisper (local)',
   ollama: 'Ollama (local)',

@@ -116,6 +116,12 @@ const schema = z.object({
   // free-tier text model. Override with GEMINI_MODEL if Google rotates models.
   GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
   GEMINI_BASE_URL: z.string().default('https://generativelanguage.googleapis.com/v1beta'),
+  // LangChain.js RAG uses Gemini embeddings stored as chunk vectors in MongoDB.
+  GEMINI_EMBEDDING_MODEL: z.string().trim().min(1).default('gemini-embedding-001'),
+  GEMINI_EMBEDDING_DIMENSIONS: z.coerce.number().int().min(128).max(3072).default(768),
+  RAG_CHUNK_SIZE: z.coerce.number().int().min(200).max(4000).default(900),
+  RAG_CHUNK_OVERLAP: z.coerce.number().int().min(0).max(1000).default(150),
+  RAG_TOP_K: z.coerce.number().int().min(1).max(20).default(6),
 
   // Local Ollama (free, on-device) - optional fallback/dev use
   OLLAMA_BASE_URL: z.string().default('http://127.0.0.1:11434'),
@@ -365,6 +371,7 @@ export const env = {
       ? Boolean(raw.GEMINI_API_KEY)
       : raw.LLM_PROVIDER === 'ollama',
   geminiConfigured: Boolean(raw.GEMINI_API_KEY),
+  ragConfigured: raw.LLM_PROVIDER === 'gemini' && Boolean(raw.GEMINI_API_KEY && raw.GEMINI_API_KEY.trim()),
   emailConfigured: raw.EMAIL_PROVIDER === 'brevo'
     ? Boolean(raw.BREVO_API_KEY && raw.BREVO_SENDER_EMAIL)
     : Boolean(raw.SMTP_HOST && raw.SMTP_USER && raw.SMTP_PASS),

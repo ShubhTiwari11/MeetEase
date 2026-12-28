@@ -178,10 +178,10 @@ export function ChatTab({ bundle }: { bundle: MeetingDetailBundle }) {
         <CardHeader className="flex-row items-center justify-between space-y-0 border-b border-border/60 pb-3">
           <div>
             <CardTitle className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-primary" /> Ask this meeting
+              <Sparkles className="h-4 w-4 text-primary" /> Ask AI about this meeting
             </CardTitle>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
-              Answers cite exact transcript segments. Conversation is stored with this meeting.
+              LangChain.js RAG retrieves relevant transcript chunks and cites exact segments.
             </p>
           </div>
           {messages.length > 0 && (
@@ -204,8 +204,8 @@ export function ChatTab({ bundle }: { bundle: MeetingDetailBundle }) {
               <div>
                 <p className="font-display text-sm font-semibold">Ask anything about this conversation</p>
                 <p className="mt-1 max-w-sm text-xs leading-6 text-muted-foreground">
-                  What was decided? Who owns the follow-up? What risks were raised? Every answer is grounded in the
-                  saved transcript.
+                  What was decided? Who owns the follow-up? What risks were raised? Answers are retrieved from saved
+                  transcript chunks and grounded in the transcript.
                 </p>
               </div>
               <div className="flex flex-wrap justify-center gap-1.5">
@@ -291,6 +291,10 @@ export function ChatTab({ bundle }: { bundle: MeetingDetailBundle }) {
               <span>Summary</span>
               <span className="font-medium text-foreground">{bundle.summary ? 'available' : 'not generated'}</span>
             </div>
+            <div className="flex justify-between">
+              <span>Retrieval</span>
+              <span className="font-medium text-foreground">LangChain.js RAG</span>
+            </div>
           </CardContent>
         </Card>
 
@@ -317,7 +321,7 @@ export function ChatTab({ bundle }: { bundle: MeetingDetailBundle }) {
         <FeatureNotice
           tone="info"
           title="How answers are produced"
-          description="The model receives only saved transcript segments for this meeting. If no LLM key is configured, a deterministic extractive answer is returned with exact citations."
+          description="Transcripts are split into overlapping chunks, embedded with Gemini, stored in MongoDB, and retrieved by relevance for each question. The model answers only from retrieved chunks and cites them. If Gemini is unavailable, a labelled deterministic transcript-retrieval fallback is used."
         />
       </div>
     </div>

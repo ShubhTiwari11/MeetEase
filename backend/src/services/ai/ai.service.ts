@@ -44,6 +44,7 @@ import {
   SummaryPayload,
 } from './types';
 import { getLLMProvider, llmStatus } from '../../providers/llm';
+import { answerMeetingQuestionWithRag, ragStatus } from './rag.service';
 import { ProviderError } from '../../providers/llm/types';
 import { chunkSegments } from '../../utils/text';
 import { buildAnalysisSegments, estimateTimestampForText } from '../transcript.service';
@@ -1407,60 +1408,82 @@ export async function askMeetingQuestion(input: {
       content: input.message,
     });
 
-    const summary = await MeetingSummary.findOne({ meetingId: meeting._id }).lean();
-    const tasks = await ActionItem.find({ meetingId: meeting._id })
-      .select('title assigneeName deadline status priority')
-      .limit(50)
-      .lean();
-    const relevant = selectRelevantSegments(segments, input.message);
+    const asker = await User.findById(input.userId).select('name').lean();
+    let ragAnswer: Awaited<ReturnType<typeof answerMeetingQuestionWithRag>> = null;
+    try {
+      ragAnswer = await answerMeetingQuestionWithRag({
+        meetingId: input.meetingId,
+        meetingTitle,
+        question: input.message,
+        segments,
+        history: input.history,
+        askerName: asker?.name,
+      });
+    } catch (err) {
+      logger.warn('LangChain.js RAG chat failed, falling back to transcript retrieval', err);
+    }
 
-    if (provider) {
-      usedProvider = provider.id;
-      model = provider.model;
-      const context = `MEETING: ${meeting.title}
+    if (ragAnswer) {
+      answer = ragAnswer.answer;
+      citations = ragAnswer.citations;
+      usedProvider = 'gemini-rag';
+      model = ragAnswer.model;
+    } else {
+      const summary = await MeetingSummary.findOne({ meetingId: meeting._id }).lean();
+      const tasks = await ActionItem.find({ meetingId: meeting._id })
+        .select('title assigneeName deadline status priority')
+        .limit(50)
+        .lean();
+      const relevant = selectRelevantSegments(segments, input.message);
+
+      if (provider) {
+        usedProvider = provider.id;
+        model = provider.model;
+        const context = `MEETING: ${meeting.title}
 DATE: ${(meeting.startedAt || meeting.createdAt).toISOString()}
 SUMMARY: ${summary?.executiveSummary || 'No generated summary.'}
 DECISIONS: ${JSON.stringify(summary?.decisions?.map((d) => d.text) || [])}
 OPEN QUESTIONS: ${JSON.stringify(summary?.unresolvedQuestions || [])}
 ACTION ITEMS: ${JSON.stringify(
-        tasks.map((t) => ({ title: t.title, assignee: t.assigneeName, status: t.status, due: t.deadlineText })),
-      )}
+          tasks.map((t) => ({ title: t.title, assignee: t.assigneeName, status: t.status, due: t.deadlineText })),
+        )}
 
 TRANSCRIPT (timestamp, speaker, text):
 ${buildTranscriptText(relevant, { withIds: true, maxChars: 30_000 })}`;
 
-      const historyText = (input.history || [])
-        .slice(-6)
-        .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
-        .join('\n');
+        const historyText = (input.history || [])
+          .slice(-6)
+          .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
+          .join('\n');
 
-      try {
-        const raw = await provider.complete({
-          system: CHAT_SYSTEM,
-          user: `${context}\n\nCONVERSATION SO FAR:\n${historyText || '(none)'}\n\nQUESTION: ${input.message}`,
-          json: true,
-          maxTokens: 1200,
-          temperature: 0.1,
-        });
-        const parsed = parseJson<any>(raw);
-        answer = asString(parsed?.answer, 6000);
-        citations = validateCitations(parsed?.citations, segments, {
-          meetingId: input.meetingId,
-          meetingTitle,
-        });
-        if (!answer) throw new ProviderError('openai', 'AI returned an empty answer');
-      } catch (err) {
-        logger.warn('LLM chat failed, falling back to retrieval', err);
+        try {
+          const raw = await provider.complete({
+            system: CHAT_SYSTEM,
+            user: `${context}\n\nCONVERSATION SO FAR:\n${historyText || '(none)'}\n\nQUESTION: ${input.message}`,
+            json: true,
+            maxTokens: 1200,
+            temperature: 0.1,
+          });
+          const parsed = parseJson<any>(raw);
+          answer = asString(parsed?.answer, 6000);
+          citations = validateCitations(parsed?.citations, segments, {
+            meetingId: input.meetingId,
+            meetingTitle,
+          });
+          if (!answer) throw new ProviderError('openai', 'AI returned an empty answer');
+        } catch (err) {
+          logger.warn('LLM chat failed, falling back to retrieval', err);
+          const fallback = answerHeuristic(input.message, segments);
+          answer = fallback.answer;
+          citations = fallback.citations.map((c) => ({ ...c, meetingId: input.meetingId, meetingTitle }));
+          usedProvider = 'retrieval';
+          model = 'local-retrieval';
+        }
+      } else {
         const fallback = answerHeuristic(input.message, segments);
         answer = fallback.answer;
         citations = fallback.citations.map((c) => ({ ...c, meetingId: input.meetingId, meetingTitle }));
-        usedProvider = 'retrieval';
-        model = 'local-retrieval';
       }
-    } else {
-      const fallback = answerHeuristic(input.message, segments);
-      answer = fallback.answer;
-      citations = fallback.citations.map((c) => ({ ...c, meetingId: input.meetingId, meetingTitle }));
     }
 
     citations = citations.map((c) => ({ ...c, meetingId: input.meetingId, meetingTitle }));
@@ -1871,6 +1894,7 @@ export async function findDuplicateTaskSuggestions(ownerId: string, title: strin
 export function aiStatus() {
   return {
     llm: llmStatus(),
+    rag: ragStatus(),
     heuristicAllowed: env.ALLOW_HEURISTIC_AI,
     chunking: { maxCharsPerChunk: 10_000, overlapSegments: 2 },
   };
