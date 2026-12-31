@@ -4,7 +4,7 @@ MeetEase turns microphone and browser-tab audio into a searchable meeting record
 
 **How can I check an answer?** Open **Ask AI** on a saved meeting. The [retrieval service](backend/src/services/ai/rag.service.ts) ranks transcript chunks, checks the returned segment IDs and attaches timestamps from the original transcript. When no valid citation survives, it returns a no-answer message.
 
-[Live demo](https://meetease-9mjh.onrender.com/) · [Run locally](#run-locally) · [Retrieval and citations](#meeting-qa-with-langchainjs-rag) · [Tests](#testing) · [Screenshots](#screenshots)
+[Live demo](https://shubh-tiwari.vercel.app/meetease.html) · [Run locally](#run-locally) · [Retrieval and citations](#meeting-qa-with-langchainjs-rag) · [Tests](#testing) · [Screenshots](#screenshots)
 
 The Render demo may take a minute to wake up. For the retrieval features on this branch, check `data.features.rag` in [the health response](https://meetease-9mjh.onrender.com/api/health). If that field is missing, run the current source locally.
 
